@@ -76,8 +76,11 @@ func New(token string, opts ...Option) (*Client, error) {
 	c := &Client{
 		token:   token,
 		baseURL: defaultAPIBase,
-		http:    httpx.NewClient(httpx.WithTimeout(35 * time.Second)),
-		pacer:   newRatePacer(25, time.Second),
+		http: httpx.NewClient(
+			httpx.WithTimeout(35*time.Second),
+			httpx.WithResponseHeaderTimeout(35*time.Second),
+		),
+		pacer: newRatePacer(25, time.Second),
 	}
 	for _, opt := range opts {
 		if opt != nil {

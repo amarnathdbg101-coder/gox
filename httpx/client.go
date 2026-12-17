@@ -27,10 +27,25 @@ type Client struct {
 type ClientOption func(*Client)
 
 // WithTimeout client ke request timeout ko set karta hai (default: 10s).
+// Agar d default ResponseHeaderTimeout se bada hai toh transport ka ResponseHeaderTimeout bhi adjust hota hai.
 func WithTimeout(d time.Duration) ClientOption {
 	return func(c *Client) {
 		if d > 0 {
 			c.httpClient.Timeout = d
+			if tr, ok := c.httpClient.Transport.(*http.Transport); ok && d > tr.ResponseHeaderTimeout {
+				tr.ResponseHeaderTimeout = d
+			}
+		}
+	}
+}
+
+// WithResponseHeaderTimeout server ke headers wait karne ka max timeout set karta hai (default: 10s).
+func WithResponseHeaderTimeout(d time.Duration) ClientOption {
+	return func(c *Client) {
+		if d > 0 {
+			if tr, ok := c.httpClient.Transport.(*http.Transport); ok {
+				tr.ResponseHeaderTimeout = d
+			}
 		}
 	}
 }
