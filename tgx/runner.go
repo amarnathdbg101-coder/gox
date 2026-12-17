@@ -21,11 +21,24 @@ type tgChat struct {
 	ID int64 `json:"id"`
 }
 
+type tgDocument struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+}
+
+type tgVideo struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+}
+
 type tgMessage struct {
-	MessageID int64   `json:"message_id"`
-	From      *tgUser `json:"from"`
-	Chat      tgChat  `json:"chat"`
-	Text      string  `json:"text"`
+	MessageID int64       `json:"message_id"`
+	From      *tgUser     `json:"from"`
+	Chat      tgChat      `json:"chat"`
+	Text      string      `json:"text"`
+	Caption   string      `json:"caption"`
+	Document  *tgDocument `json:"document"`
+	Video     *tgVideo    `json:"video"`
 }
 
 type tgCallbackQuery struct {
@@ -130,9 +143,10 @@ func (c *Client) WebhookHandler(bot *botx.Bot, secretToken string) http.Handler 
 
 func (c *Client) toBotxUpdate(u tgUpdate) (botx.Update, bool) {
 	if u.CallbackQuery != nil {
-		var chatID int64
+		var chatID, msgID int64
 		if u.CallbackQuery.Message != nil {
 			chatID = u.CallbackQuery.Message.Chat.ID
+			msgID = u.CallbackQuery.Message.MessageID
 		}
 		cbID := u.CallbackQuery.ID
 		return botx.Update{
@@ -150,7 +164,10 @@ func (c *Client) toBotxUpdate(u tgUpdate) (botx.Update, bool) {
 				}
 				return nil
 			},
-			Meta: map[string]any{"callback_query_id": cbID},
+			Meta: map[string]any{
+				"callback_query_id": cbID,
+				"message_id":        msgID,
+			},
 		}, true
 	}
 
@@ -162,17 +179,31 @@ func (c *Client) toBotxUpdate(u tgUpdate) (botx.Update, bool) {
 			username = u.Message.From.Username
 		}
 		chatID := u.Message.Chat.ID
+		text := u.Message.Text
+		if text == "" {
+			text = u.Message.Caption
+		}
+		meta := map[string]any{"message_id": u.Message.MessageID}
+		if u.Message.Document != nil {
+			meta["file_id"] = u.Message.Document.FileID
+			meta["file_type"] = "pdf"
+			meta["file_name"] = u.Message.Document.FileName
+		} else if u.Message.Video != nil {
+			meta["file_id"] = u.Message.Video.FileID
+			meta["file_type"] = "video"
+			meta["file_name"] = u.Message.Video.FileName
+		}
 		return botx.Update{
 			UpdateID: u.UpdateID,
 			ChatID:   chatID,
 			UserID:   userID,
 			Username: username,
-			Text:     u.Message.Text,
-			ReplyFunc: func(ctx context.Context, text string) error {
-				_, err := c.SendMessage(ctx, chatID, text)
+			Text:     text,
+			ReplyFunc: func(ctx context.Context, replyText string) error {
+				_, err := c.SendMessage(ctx, chatID, replyText)
 				return err
 			},
-			Meta: map[string]any{"message_id": u.Message.MessageID},
+			Meta: meta,
 		}, true
 	}
 

@@ -16,7 +16,7 @@ Supports **Long-Polling**, **Secure Webhooks**, **Inline Keyboards**, **PDF/Phot
 - **Automatic Rate Pacer:** Respects global (~25 msg/s) and per-chat (~1 msg/s) limits automatically, plus auto-retries `429 retry_after`.
 - **Secure Webhook (`WebhookHandler`):** Constant-time (`crypto/subtle`) secret verification + `1MB` body limit.
 - **Long-Polling (`Poll`):** Graceful `getUpdates` loop with offset tracking.
-- **Seamless `botx` + `autox` Integration:** `SendDocument` uploads `autox.HTMLToPDF` bytes directly in memory (no temp files!).
+- **Seamless `botx` + `autox` Integration:** `SendDocument` uploads `autox.HTMLToPDF` bytes directly in memory (no temp files!), `SendDocumentID` / `SendVideoID` deliver cached Telegram files at zero bandwidth, and `CreateInviteLink` creates single-use private channel links with `WithProtectContent()`.
 
 ---
 

@@ -130,3 +130,31 @@ func TestAuditTokenRedactionInErrors(t *testing.T) {
 		t.Fatalf("bot token leaked in error message: %v", sendErr)
 	}
 }
+
+func TestCreateInviteLinkAndSendDocumentID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/createChatInviteLink") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"invite_link":"https://t.me/+AbCdEf123"}}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/sendDocument") {
+			raw, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(raw), `"protect_content":true`) || !strings.Contains(string(raw), `"BQAC123"`) {
+				t.Errorf("unexpected sendDocument payload: %s", raw)
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":88}}`))
+			return
+		}
+	}))
+	defer srv.Close()
+
+	client, _ := New("123:ABC", WithBaseURL(srv.URL), WithRatePacer(0, 0))
+	link, err := client.CreateInviteLink(context.Background(), -100123, time.Now().Add(time.Hour), 1)
+	if err != nil || link != "https://t.me/+AbCdEf123" {
+		t.Fatalf("CreateInviteLink failed: link=%q err=%v", link, err)
+	}
+	msgID, err := client.SendDocumentID(context.Background(), 10, "BQAC123", WithProtectContent(), WithCaption("Demo"))
+	if err != nil || msgID != 88 {
+		t.Fatalf("SendDocumentID failed: msgID=%d err=%v", msgID, err)
+	}
+}

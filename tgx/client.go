@@ -121,6 +121,22 @@ func WithReplyTo(messageID int64) SendOption {
 	}
 }
 
+// WithProtectContent Telegram forwarding aur saving ko block karta hai (anti-piracy).
+func WithProtectContent() SendOption {
+	return func(m map[string]any) {
+		m["protect_content"] = true
+	}
+}
+
+// WithCaption document ya video ke saath caption text attach karta hai.
+func WithCaption(caption string) SendOption {
+	return func(m map[string]any) {
+		if caption != "" {
+			m["caption"] = caption
+		}
+	}
+}
+
 // SendMessage kisi chat me text message bhejta hai aur sent message ID return karta hai.
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string, opts ...SendOption) (int64, error) {
 	payload := map[string]any{
@@ -177,6 +193,58 @@ func (c *Client) SendDocument(ctx context.Context, chatID int64, filename string
 // SendPhoto in-memory PNG/JPG bytes (e.g. autox.Screenshot output) ko upload karta hai.
 func (c *Client) SendPhoto(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
 	return c.sendMultipart(ctx, chatID, "sendPhoto", "photo", filename, data, caption)
+}
+
+// SendDocumentID pehle se Telegram par uploaded PDF/file ko uske file_id se instant bhejta hai (0 server bandwidth!).
+func (c *Client) SendDocumentID(ctx context.Context, chatID int64, fileID string, opts ...SendOption) (int64, error) {
+	return c.sendByFileID(ctx, chatID, "sendDocument", "document", fileID, opts...)
+}
+
+// SendVideoID pehle se Telegram par uploaded video ko uske file_id se instant bhejta hai (0 server bandwidth!).
+func (c *Client) SendVideoID(ctx context.Context, chatID int64, fileID string, opts ...SendOption) (int64, error) {
+	return c.sendByFileID(ctx, chatID, "sendVideo", "video", fileID, opts...)
+}
+
+func (c *Client) sendByFileID(ctx context.Context, chatID int64, method, field, fileID string, opts ...SendOption) (int64, error) {
+	if fileID == "" {
+		return 0, errors.New("tgx: fileID cannot be empty")
+	}
+	payload := map[string]any{
+		"chat_id": chatID,
+		field:     fileID,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(payload)
+		}
+	}
+	var res struct {
+		MessageID int64 `json:"message_id"`
+	}
+	if err := c.callJSON(ctx, chatID, method, payload, &res); err != nil {
+		return 0, err
+	}
+	return res.MessageID, nil
+}
+
+// CreateInviteLink kisi private channel/group ke liye single-use ya expiring invite link banata hai.
+func (c *Client) CreateInviteLink(ctx context.Context, chatID int64, expireAt time.Time, memberLimit int) (string, error) {
+	payload := map[string]any{
+		"chat_id": chatID,
+	}
+	if !expireAt.IsZero() {
+		payload["expire_date"] = expireAt.Unix()
+	}
+	if memberLimit > 0 {
+		payload["member_limit"] = memberLimit
+	}
+	var res struct {
+		InviteLink string `json:"invite_link"`
+	}
+	if err := c.callJSON(ctx, 0, "createChatInviteLink", payload, &res); err != nil {
+		return "", err
+	}
+	return res.InviteLink, nil
 }
 
 func (c *Client) sendMultipart(ctx context.Context, chatID int64, method, fieldName, filename string, data []byte, caption string) error {
