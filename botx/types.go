@@ -7,15 +7,16 @@ import (
 
 // Update kisi bhi platform (Telegram, Discord, WhatsApp, CLI) se aane wala unified bot event hai.
 type Update struct {
-	UpdateID     int64
-	ChatID       int64
-	UserID       int64
-	Username     string
-	Text         string
-	CallbackData string
-	IsCallback   bool
-	ReplyFunc    func(ctx context.Context, text string) error
-	Meta         map[string]any
+	UpdateID      int64
+	ChatID        int64
+	UserID        int64
+	Username      string
+	Text          string
+	CallbackData  string
+	IsCallback    bool
+	IsJoinRequest bool
+	ReplyFunc     func(ctx context.Context, text string) error
+	Meta          map[string]any
 }
 
 // Handler kisi bot command, callback button, ya conversation state ko handle karta hai.

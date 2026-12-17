@@ -158,3 +158,49 @@ func TestCreateInviteLinkAndSendDocumentID(t *testing.T) {
 		t.Fatalf("SendDocumentID failed: msgID=%d err=%v", msgID, err)
 	}
 }
+
+func TestJoinRequestAntiPiracyFlow(t *testing.T) {
+	var approved, declined bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/createChatInviteLink"):
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"invite_link":"https://t.me/+JoinReq123"}}`))
+		case strings.HasSuffix(r.URL.Path, "/approveChatJoinRequest"):
+			approved = true
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		case strings.HasSuffix(r.URL.Path, "/declineChatJoinRequest"):
+			declined = true
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	client, _ := New("123:ABC", WithBaseURL(srv.URL), WithRatePacer(0, 0))
+	link, err := client.CreateJoinRequestLink(context.Background(), -100999, time.Now().Add(time.Hour), "User-42")
+	if err != nil || link != "https://t.me/+JoinReq123" {
+		t.Fatalf("CreateJoinRequestLink failed: %q %v", link, err)
+	}
+
+	bot := botx.New()
+	bot.OnJoinRequest(func(ctx context.Context, c *botx.Ctx) error {
+		if c.Update.UserID == 42 {
+			return client.ApproveJoinRequest(ctx, c.Update.ChatID, c.Update.UserID)
+		}
+		return client.DeclineJoinRequest(ctx, c.Update.ChatID, c.Update.UserID)
+	})
+
+	if upd, ok := client.toBotxUpdate(tgUpdate{UpdateID: 1, ChatJoinRequest: &tgChatJoinRequest{
+		Chat: tgChat{ID: -100999}, From: tgUser{ID: 42},
+	}}); ok {
+		_ = bot.Handle(context.Background(), upd)
+	}
+	if upd, ok := client.toBotxUpdate(tgUpdate{UpdateID: 2, ChatJoinRequest: &tgChatJoinRequest{
+		Chat: tgChat{ID: -100999}, From: tgUser{ID: 777},
+	}}); ok {
+		_ = bot.Handle(context.Background(), upd)
+	}
+
+	if !approved || !declined {
+		t.Fatalf("expected approved=true and declined=true, got %v / %v", approved, declined)
+	}
+}

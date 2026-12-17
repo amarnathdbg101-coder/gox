@@ -39,14 +39,15 @@ type Bot struct {
 	logger   *slog.Logger
 	sessions *SessionStore
 
-	middlewares []Middleware
-	entry       Handler
-	commands    map[string]Handler
-	callbacks   map[string]Handler
-	cbPrefixes  []prefixRoute
-	states      map[string]Handler
-	onText      Handler
-	onUnknown   Handler
+	middlewares   []Middleware
+	entry         Handler
+	commands      map[string]Handler
+	callbacks     map[string]Handler
+	cbPrefixes    []prefixRoute
+	states        map[string]Handler
+	onText        Handler
+	onUnknown     Handler
+	onJoinRequest Handler
 }
 
 // New ek naya Bot router banata hai.
@@ -126,6 +127,13 @@ func (b *Bot) OnUnknown(h Handler, mws ...Middleware) {
 	}
 }
 
+// OnJoinRequest channel/group join requests (creates_join_request=true) ke liye handler set karta hai.
+func (b *Bot) OnJoinRequest(h Handler, mws ...Middleware) {
+	if h != nil {
+		b.onJoinRequest = wrapHandler(h, mws...)
+	}
+}
+
 // Handle ek incoming Update ko middlewares -> command/callback/FSM state -> handler me dispatch karta hai.
 func (b *Bot) Handle(ctx context.Context, upd Update) error {
 	if ctx == nil {
@@ -148,6 +156,14 @@ func (b *Bot) Handle(ctx context.Context, upd Update) error {
 }
 
 func (b *Bot) dispatch(ctx context.Context, c *Ctx) error {
+	// 0. Private channel/group join request (anti-piracy gatekeeper)
+	if c.Update.IsJoinRequest {
+		if b.onJoinRequest != nil {
+			return b.onJoinRequest(ctx, c)
+		}
+		return nil
+	}
+
 	// 1. Inline button callbacks
 	if c.Update.IsCallback {
 		if h, ok := b.callbacks[c.Update.CallbackData]; ok {

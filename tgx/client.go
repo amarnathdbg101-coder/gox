@@ -247,6 +247,44 @@ func (c *Client) CreateInviteLink(ctx context.Context, chatID int64, expireAt ti
 	return res.InviteLink, nil
 }
 
+// CreateJoinRequestLink aisa invite link banata hai jisme user ko enter karne se pehle
+// bot ki approval (OnJoinRequest) chahiye hoti hai — link share karne par bhi doosra user join nahi kar sakta!
+func (c *Client) CreateJoinRequestLink(ctx context.Context, chatID int64, expireAt time.Time, name string) (string, error) {
+	payload := map[string]any{
+		"chat_id":              chatID,
+		"creates_join_request": true,
+	}
+	if !expireAt.IsZero() {
+		payload["expire_date"] = expireAt.Unix()
+	}
+	if name != "" {
+		payload["name"] = name
+	}
+	var res struct {
+		InviteLink string `json:"invite_link"`
+	}
+	if err := c.callJSON(ctx, 0, "createChatInviteLink", payload, &res); err != nil {
+		return "", err
+	}
+	return res.InviteLink, nil
+}
+
+// ApproveJoinRequest verified user ki channel join request ko approve karta hai.
+func (c *Client) ApproveJoinRequest(ctx context.Context, chatID, userID int64) error {
+	return c.callJSON(ctx, 0, "approveChatJoinRequest", map[string]any{
+		"chat_id": chatID,
+		"user_id": userID,
+	}, nil)
+}
+
+// DeclineJoinRequest unauthorized user ki channel join request ko reject karta hai.
+func (c *Client) DeclineJoinRequest(ctx context.Context, chatID, userID int64) error {
+	return c.callJSON(ctx, 0, "declineChatJoinRequest", map[string]any{
+		"chat_id": chatID,
+		"user_id": userID,
+	}, nil)
+}
+
 func (c *Client) sendMultipart(ctx context.Context, chatID int64, method, fieldName, filename string, data []byte, caption string) error {
 	if ctx == nil {
 		ctx = context.Background()

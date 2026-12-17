@@ -48,10 +48,16 @@ type tgCallbackQuery struct {
 	Data    string     `json:"data"`
 }
 
+type tgChatJoinRequest struct {
+	Chat tgChat `json:"chat"`
+	From tgUser `json:"from"`
+}
+
 type tgUpdate struct {
-	UpdateID      int64            `json:"update_id"`
-	Message       *tgMessage       `json:"message"`
-	CallbackQuery *tgCallbackQuery `json:"callback_query"`
+	UpdateID        int64              `json:"update_id"`
+	Message         *tgMessage         `json:"message"`
+	CallbackQuery   *tgCallbackQuery   `json:"callback_query"`
+	ChatJoinRequest *tgChatJoinRequest `json:"chat_join_request"`
 }
 
 // Poll Telegram getUpdates API se long-polling karke har update ko botx.Bot me dispatch karta hai.
@@ -76,8 +82,9 @@ func (c *Client) Poll(ctx context.Context, bot *botx.Bot, logger ...*slog.Logger
 		}
 
 		payload := map[string]any{
-			"offset":  offset,
-			"timeout": 25,
+			"offset":          offset,
+			"timeout":         25,
+			"allowed_updates": []string{"message", "callback_query", "chat_join_request"},
 		}
 		var updates []tgUpdate
 		// getUpdates par pacer bypass karte hain kyunki yeh polling read call hai
@@ -142,6 +149,21 @@ func (c *Client) WebhookHandler(bot *botx.Bot, secretToken string) http.Handler 
 }
 
 func (c *Client) toBotxUpdate(u tgUpdate) (botx.Update, bool) {
+	if u.ChatJoinRequest != nil {
+		chatID := u.ChatJoinRequest.Chat.ID
+		userID := u.ChatJoinRequest.From.ID
+		return botx.Update{
+			UpdateID:      u.UpdateID,
+			ChatID:        chatID,
+			UserID:        userID,
+			Username:      u.ChatJoinRequest.From.Username,
+			IsJoinRequest: true,
+			Meta: map[string]any{
+				"channel_id": chatID,
+			},
+		}, true
+	}
+
 	if u.CallbackQuery != nil {
 		var chatID, msgID int64
 		if u.CallbackQuery.Message != nil {
