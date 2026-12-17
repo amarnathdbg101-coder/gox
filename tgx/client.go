@@ -205,6 +205,11 @@ func (c *Client) SendVideoID(ctx context.Context, chatID int64, fileID string, o
 	return c.sendByFileID(ctx, chatID, "sendVideo", "video", fileID, opts...)
 }
 
+// SendPhotoID pehle se Telegram par uploaded photo/screenshot ko uske file_id se instant bhejta hai.
+func (c *Client) SendPhotoID(ctx context.Context, chatID int64, fileID string, opts ...SendOption) (int64, error) {
+	return c.sendByFileID(ctx, chatID, "sendPhoto", "photo", fileID, opts...)
+}
+
 func (c *Client) sendByFileID(ctx context.Context, chatID int64, method, field, fileID string, opts ...SendOption) (int64, error) {
 	if fileID == "" {
 		return 0, errors.New("tgx: fileID cannot be empty")

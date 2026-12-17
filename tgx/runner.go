@@ -31,14 +31,19 @@ type tgVideo struct {
 	FileName string `json:"file_name"`
 }
 
+type tgPhotoSize struct {
+	FileID string `json:"file_id"`
+}
+
 type tgMessage struct {
-	MessageID int64       `json:"message_id"`
-	From      *tgUser     `json:"from"`
-	Chat      tgChat      `json:"chat"`
-	Text      string      `json:"text"`
-	Caption   string      `json:"caption"`
-	Document  *tgDocument `json:"document"`
-	Video     *tgVideo    `json:"video"`
+	MessageID int64         `json:"message_id"`
+	From      *tgUser       `json:"from"`
+	Chat      tgChat        `json:"chat"`
+	Text      string        `json:"text"`
+	Caption   string        `json:"caption"`
+	Document  *tgDocument   `json:"document"`
+	Video     *tgVideo      `json:"video"`
+	Photo     []tgPhotoSize `json:"photo"`
 }
 
 type tgCallbackQuery struct {
@@ -214,6 +219,10 @@ func (c *Client) toBotxUpdate(u tgUpdate) (botx.Update, bool) {
 			meta["file_id"] = u.Message.Video.FileID
 			meta["file_type"] = "video"
 			meta["file_name"] = u.Message.Video.FileName
+		} else if len(u.Message.Photo) > 0 {
+			// Last element sabse high-resolution photo hota hai
+			meta["file_id"] = u.Message.Photo[len(u.Message.Photo)-1].FileID
+			meta["file_type"] = "photo"
 		}
 		return botx.Update{
 			UpdateID: u.UpdateID,
