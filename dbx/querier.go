@@ -46,8 +46,11 @@ func IsUniqueViolation(err error) bool {
 	if err == nil {
 		return false
 	}
-	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "23505") || strings.Contains(lower, "duplicate key value")
+	msg := err.Error()
+	if strings.Contains(msg, "23505") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(msg), "duplicate key value")
 }
 
 // IsForeignKeyViolation PostgreSQL foreign key constraint error (SQLSTATE 23503) detect karta hai.
@@ -55,6 +58,9 @@ func IsForeignKeyViolation(err error) bool {
 	if err == nil {
 		return false
 	}
-	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "23503") || strings.Contains(lower, "violates foreign key constraint")
+	msg := err.Error()
+	if strings.Contains(msg, "23503") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(msg), "violates foreign key constraint")
 }

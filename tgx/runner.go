@@ -1,0 +1,180 @@
+package tgx
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/amarnathdbg101-coder/gox/botx"
+)
+
+type tgUser struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+}
+
+type tgChat struct {
+	ID int64 `json:"id"`
+}
+
+type tgMessage struct {
+	MessageID int64   `json:"message_id"`
+	From      *tgUser `json:"from"`
+	Chat      tgChat  `json:"chat"`
+	Text      string  `json:"text"`
+}
+
+type tgCallbackQuery struct {
+	ID      string     `json:"id"`
+	From    tgUser     `json:"from"`
+	Message *tgMessage `json:"message"`
+	Data    string     `json:"data"`
+}
+
+type tgUpdate struct {
+	UpdateID      int64            `json:"update_id"`
+	Message       *tgMessage       `json:"message"`
+	CallbackQuery *tgCallbackQuery `json:"callback_query"`
+}
+
+// Poll Telegram getUpdates API se long-polling karke har update ko botx.Bot me dispatch karta hai.
+// ctx cancel hone par cleanly exit hota hai.
+func (c *Client) Poll(ctx context.Context, bot *botx.Bot, logger ...*slog.Logger) error {
+	if bot == nil {
+		return errors.New("tgx: bot cannot be nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	log := slog.Default()
+	if len(logger) > 0 && logger[0] != nil {
+		log = logger[0]
+	}
+
+	var offset int64
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		payload := map[string]any{
+			"offset":  offset,
+			"timeout": 25,
+		}
+		var updates []tgUpdate
+		// getUpdates par pacer bypass karte hain kyunki yeh polling read call hai
+		err := c.callJSON(ctx, 0, "getUpdates", payload, &updates)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			log.Error("tgx poll error", "err", err)
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			continue
+		}
+
+		for _, u := range updates {
+			if u.UpdateID >= offset {
+				offset = u.UpdateID + 1
+			}
+			if upd, ok := c.toBotxUpdate(u); ok {
+				if err := bot.Handle(ctx, upd); err != nil {
+					log.Error("tgx handle update failed", "update_id", u.UpdateID, "err", err)
+				}
+			}
+		}
+	}
+}
+
+// WebhookHandler ek secure net/http Handler return karta hai jo X-Telegram-Bot-Api-Secret-Token
+// ko constant-time me verify karke update ko botx.Bot me dispatch karta hai.
+func (c *Client) WebhookHandler(bot *botx.Bot, secretToken string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if secretToken != "" {
+			got := r.Header.Get("X-Telegram-Bot-Api-Secret-Token")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(secretToken)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB DoS protection
+		var u tgUpdate
+		if err := json.NewDecoder(r.Body).Decode(&u); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+
+		if upd, ok := c.toBotxUpdate(u); ok {
+			_ = bot.Handle(r.Context(), upd)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+}
+
+func (c *Client) toBotxUpdate(u tgUpdate) (botx.Update, bool) {
+	if u.CallbackQuery != nil {
+		var chatID int64
+		if u.CallbackQuery.Message != nil {
+			chatID = u.CallbackQuery.Message.Chat.ID
+		}
+		cbID := u.CallbackQuery.ID
+		return botx.Update{
+			UpdateID:     u.UpdateID,
+			ChatID:       chatID,
+			UserID:       u.CallbackQuery.From.ID,
+			Username:     u.CallbackQuery.From.Username,
+			CallbackData: u.CallbackQuery.Data,
+			IsCallback:   true,
+			ReplyFunc: func(ctx context.Context, text string) error {
+				_ = c.AnswerCallback(ctx, cbID, "", false)
+				if chatID != 0 {
+					_, err := c.SendMessage(ctx, chatID, text)
+					return err
+				}
+				return nil
+			},
+			Meta: map[string]any{"callback_query_id": cbID},
+		}, true
+	}
+
+	if u.Message != nil {
+		var userID int64
+		var username string
+		if u.Message.From != nil {
+			userID = u.Message.From.ID
+			username = u.Message.From.Username
+		}
+		chatID := u.Message.Chat.ID
+		return botx.Update{
+			UpdateID: u.UpdateID,
+			ChatID:   chatID,
+			UserID:   userID,
+			Username: username,
+			Text:     u.Message.Text,
+			ReplyFunc: func(ctx context.Context, text string) error {
+				_, err := c.SendMessage(ctx, chatID, text)
+				return err
+			},
+			Meta: map[string]any{"message_id": u.Message.MessageID},
+		}, true
+	}
+
+	return botx.Update{}, false
+}

@@ -133,9 +133,13 @@ func isRetryableTxError(err error) bool {
 	if err == nil {
 		return false
 	}
-	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "40001") ||
-		strings.Contains(lower, "40p01") ||
+	msg := err.Error()
+	// Zero-allocation fast-path for standard PostgreSQL SQLSTATE codes
+	if strings.Contains(msg, "40001") || strings.Contains(msg, "40P01") {
+		return true
+	}
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "40p01") ||
 		strings.Contains(lower, "deadlock detected") ||
 		strings.Contains(lower, "could not serialize access")
 }

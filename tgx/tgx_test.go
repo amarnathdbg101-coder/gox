@@ -1,0 +1,132 @@
+package tgx
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/amarnathdbg101-coder/gox/botx"
+)
+
+func TestSendMessageKeyboardEscapeHTMLAnd429Retry(t *testing.T) {
+	if got := EscapeHTML("<b>Aman & Co</b>"); got != "&lt;b&gt;Aman &amp; Co&lt;/b&gt;" {
+		t.Fatalf("EscapeHTML unexpected: %q", got)
+	}
+
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			// Simulate Telegram 429 retry_after=1s
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}`))
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(raw), `"inline_keyboard"`) || !strings.Contains(string(raw), `"HTML"`) {
+			t.Errorf("expected inline_keyboard & HTML in payload: %s", raw)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":77}}`))
+	}))
+	defer srv.Close()
+
+	client, err := New("123:ABC", WithBaseURL(srv.URL), WithRatePacer(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kb := Keyboard(Row(Btn("Buy", "buy:1"), URLBtn("Site", "https://example.com")))
+	msgID, err := client.SendMessage(context.Background(), 99, "<b>Hi</b>", WithHTML(), WithKeyboard(kb))
+	if err != nil {
+		t.Fatalf("SendMessage failed: %v", err)
+	}
+	if msgID != 77 || attempts.Load() != 2 {
+		t.Fatalf("expected msgID=77 & 2 attempts, got msgID=%d attempts=%d", msgID, attempts.Load())
+	}
+}
+
+func TestSendDocumentMultipart(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatalf("ParseMultipartForm failed: %v", err)
+		}
+		f, hdr, err := r.FormFile("document")
+		if err != nil {
+			t.Fatalf("FormFile document missing: %v", err)
+		}
+		_ = f.Close()
+		if hdr.Filename != "invoice.pdf" {
+			t.Errorf("expected filename invoice.pdf, got %q", hdr.Filename)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer srv.Close()
+
+	client, _ := New("123:ABC", WithBaseURL(srv.URL), WithRatePacer(0, 0))
+	if err := client.SendDocument(context.Background(), 10, "invoice.pdf", []byte("%PDF-1.4"), "Your invoice"); err != nil {
+		t.Fatalf("SendDocument failed: %v", err)
+	}
+}
+
+func TestWebhookHandlerSecretAndBotxDispatch(t *testing.T) {
+	var sentText string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sentText = body.Text
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+	}))
+	defer srv.Close()
+
+	client, _ := New("123:ABC", WithBaseURL(srv.URL), WithRatePacer(100, time.Millisecond))
+	bot := botx.New()
+	bot.Command("start", func(ctx context.Context, c *botx.Ctx) error {
+		return c.Reply(ctx, "Welcome "+c.Update.Username)
+	})
+
+	wh := client.WebhookHandler(bot, "my-secret-token")
+
+	// 1. Wrong secret -> 401
+	badReq := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(`{}`))
+	badReq.Header.Set("X-Telegram-Bot-Api-Secret-Token", "wrong")
+	badRec := httptest.NewRecorder()
+	wh.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong secret, got %d", badRec.Code)
+	}
+
+	// 2. Valid secret -> dispatches into botx and replies
+	payload := `{"update_id":101,"message":{"message_id":5,"from":{"id":42,"username":"aman"},"chat":{"id":42},"text":"/start"}}`
+	okReq := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(payload))
+	okReq.Header.Set("X-Telegram-Bot-Api-Secret-Token", "my-secret-token")
+	okRec := httptest.NewRecorder()
+	wh.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK || sentText != "Welcome aman" {
+		t.Fatalf("webhook dispatch failed: code=%d sentText=%q", okRec.Code, sentText)
+	}
+}
+
+func TestAuditTokenRedactionInErrors(t *testing.T) {
+	secretToken := "999999:SUPER-SECRET-BOT-TOKEN"
+	client, err := New(secretToken, WithBaseURL("http://127.0.0.1:1"), WithRatePacer(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	_, sendErr := client.SendMessage(ctx, 1, "hi")
+	if sendErr == nil {
+		t.Fatal("expected network error")
+	}
+	if strings.Contains(sendErr.Error(), secretToken) {
+		t.Fatalf("bot token leaked in error message: %v", sendErr)
+	}
+}
