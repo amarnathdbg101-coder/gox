@@ -13,6 +13,16 @@ import (
 	"time"
 )
 
+// Float64 returns a pointer to v (helper for Request.Temperature, including 0.0).
+func Float64(v float64) *float64 { return &v }
+
+// Usage reports token consumption returned by an LLM provider.
+type Usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
 // Message represents a single chat turn.
 type Message struct {
 	Role    string `json:"role"` // "user", "assistant", or "system"
@@ -26,7 +36,7 @@ type Request struct {
 	Prompt      string // Shorthand for a single user message if Messages is empty
 	Model       string // Optional per-request model override
 	MaxTokens   int
-	Temperature float64
+	Temperature *float64 // Pointer so 0.0 (deterministic) is distinct from unset
 	JSONMode    bool
 }
 
@@ -35,6 +45,7 @@ type Response struct {
 	Text     string
 	Provider string
 	Model    string
+	Usage    Usage
 }
 
 // ProviderAdapter abstracts any LLM API (Gemini, OpenAI, Claude, Groq, Ollama, etc.).
@@ -180,6 +191,8 @@ func (r *Router) Generate(ctx context.Context, req Request) (Response, error) {
 }
 
 // Stream streams text chunks from the first healthy provider/key into onChunk.
+// Once at least one chunk has been emitted, Stream does not fail over to another provider
+// so partial outputs are never duplicated.
 func (r *Router) Stream(ctx context.Context, req Request, onChunk func(string) error) error {
 	if len(r.slots) == 0 {
 		return ErrNoProviders
@@ -201,13 +214,25 @@ func (r *Router) Stream(ctx context.Context, req Request, onChunk func(string) e
 				break
 			}
 
-			status, callErr := slot.adapter.Stream(ctx, r.streamClient, key, normReq, onChunk)
+			emitted := false
+			wrapped := func(chunk string) error {
+				emitted = true
+				if onChunk != nil {
+					return onChunk(chunk)
+				}
+				return nil
+			}
+
+			status, callErr := slot.adapter.Stream(ctx, r.streamClient, key, normReq, wrapped)
 			if callErr == nil {
 				slot.rotator.MarkSuccess(key)
 				return nil
 			}
 			lastErr = callErr
 			applyKeyCooldown(slot.rotator, key, status)
+			if emitted {
+				return callErr
+			}
 		}
 	}
 	if lastErr == nil {
@@ -228,7 +253,7 @@ func normalizeRequest(req Request) (Request, error) {
 
 func applyKeyCooldown(rot *KeyRotator, key string, status int) {
 	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		rot.MarkRateLimited(key, 24*time.Hour)
 	case http.StatusTooManyRequests:
 		rot.MarkRateLimited(key, 60*time.Second)
@@ -290,8 +315,8 @@ func (g *geminiAdapter) buildBody(req Request) ([]byte, string, error) {
 	if req.MaxTokens > 0 {
 		genCfg["maxOutputTokens"] = req.MaxTokens
 	}
-	if req.Temperature > 0 {
-		genCfg["temperature"] = req.Temperature
+	if req.Temperature != nil {
+		genCfg["temperature"] = *req.Temperature
 	}
 	if req.JSONMode {
 		genCfg["responseMimeType"] = "application/json"
@@ -332,8 +357,8 @@ func (g *geminiAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 		return Response{}, resp.StatusCode, &ProviderError{Provider: g.Name(), StatusCode: resp.StatusCode, Message: string(body)}
 	}
 
-	text := extractGeminiText(body)
-	return Response{Text: text, Provider: g.Name(), Model: model}, resp.StatusCode, nil
+	text, usage := extractGeminiResult(body)
+	return Response{Text: text, Provider: g.Name(), Model: model, Usage: usage}, resp.StatusCode, nil
 }
 
 func (g *geminiAdapter) Stream(ctx context.Context, client *http.Client, apiKey string, req Request, onChunk func(string) error) (int, error) {
@@ -370,6 +395,11 @@ func (g *geminiAdapter) Stream(ctx context.Context, client *http.Client, apiKey 
 }
 
 func extractGeminiText(raw []byte) string {
+	txt, _ := extractGeminiResult(raw)
+	return txt
+}
+
+func extractGeminiResult(raw []byte) (string, Usage) {
 	var parsed struct {
 		Candidates []struct {
 			Content struct {
@@ -378,15 +408,24 @@ func extractGeminiText(raw []byte) string {
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
+		UsageMetadata struct {
+			PromptTokenCount     int `json:"promptTokenCount"`
+			CandidatesTokenCount int `json:"candidatesTokenCount"`
+			TotalTokenCount      int `json:"totalTokenCount"`
+		} `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Candidates) == 0 {
-		return ""
+		return "", Usage{}
 	}
 	var b strings.Builder
 	for _, p := range parsed.Candidates[0].Content.Parts {
 		b.WriteString(p.Text)
 	}
-	return b.String()
+	return b.String(), Usage{
+		PromptTokens:     parsed.UsageMetadata.PromptTokenCount,
+		CompletionTokens: parsed.UsageMetadata.CandidatesTokenCount,
+		TotalTokens:      parsed.UsageMetadata.TotalTokenCount,
+	}
 }
 
 // ---------------- OpenAI / Compatible Adapter ----------------
@@ -438,8 +477,8 @@ func (o *openAIAdapter) buildBody(req Request, stream bool) ([]byte, string, err
 	if req.MaxTokens > 0 {
 		payload["max_tokens"] = req.MaxTokens
 	}
-	if req.Temperature > 0 {
-		payload["temperature"] = req.Temperature
+	if req.Temperature != nil {
+		payload["temperature"] = *req.Temperature
 	}
 	if req.JSONMode {
 		payload["response_format"] = map[string]string{"type": "json_object"}
@@ -482,6 +521,7 @@ func (o *openAIAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
+		Usage Usage `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Response{}, resp.StatusCode, err
@@ -490,7 +530,7 @@ func (o *openAIAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 	if len(parsed.Choices) > 0 {
 		text = parsed.Choices[0].Message.Content
 	}
-	return Response{Text: text, Provider: o.name, Model: model}, resp.StatusCode, nil
+	return Response{Text: text, Provider: o.name, Model: model, Usage: parsed.Usage}, resp.StatusCode, nil
 }
 
 func (o *openAIAdapter) Stream(ctx context.Context, client *http.Client, apiKey string, req Request, onChunk func(string) error) (int, error) {
@@ -588,8 +628,8 @@ func (c *claudeAdapter) buildBody(req Request, stream bool) ([]byte, string, err
 	if strings.TrimSpace(req.System) != "" {
 		payload["system"] = req.System
 	}
-	if req.Temperature > 0 {
-		payload["temperature"] = req.Temperature
+	if req.Temperature != nil {
+		payload["temperature"] = *req.Temperature
 	}
 
 	raw, err := json.Marshal(payload)
@@ -629,6 +669,10 @@ func (c *claudeAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
+		Usage struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Response{}, resp.StatusCode, err
@@ -639,7 +683,16 @@ func (c *claudeAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 			b.WriteString(block.Text)
 		}
 	}
-	return Response{Text: b.String(), Provider: c.Name(), Model: model}, resp.StatusCode, nil
+	return Response{
+		Text:     b.String(),
+		Provider: c.Name(),
+		Model:    model,
+		Usage: Usage{
+			PromptTokens:     parsed.Usage.InputTokens,
+			CompletionTokens: parsed.Usage.OutputTokens,
+			TotalTokens:      parsed.Usage.InputTokens + parsed.Usage.OutputTokens,
+		},
+	}, resp.StatusCode, nil
 }
 
 func (c *claudeAdapter) Stream(ctx context.Context, client *http.Client, apiKey string, req Request, onChunk func(string) error) (int, error) {

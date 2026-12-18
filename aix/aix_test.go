@@ -58,7 +58,7 @@ func TestRouterMultiProviderFailoverAndStream(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"hello from openai"}}]}`))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"hello from openai"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
 	}))
 	defer openaiSrv.Close()
 
@@ -76,11 +76,11 @@ func TestRouterMultiProviderFailoverAndStream(t *testing.T) {
 		WithAdapter(NewOpenAIAdapter("groq", openaiSrv.URL, "llama-3.3-70b"), []string{"oa-key-1"}),
 	)
 
-	resp, err := router.Generate(context.Background(), Request{Prompt: "say hi"})
+	resp, err := router.Generate(context.Background(), Request{Prompt: "say hi", Temperature: Float64(0)})
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
-	if geminiCalls.Load() != 2 || resp.Provider != "groq" || resp.Text != "hello from openai" {
+	if geminiCalls.Load() != 2 || resp.Provider != "groq" || resp.Text != "hello from openai" || resp.Usage.TotalTokens != 15 {
 		t.Fatalf("unexpected failover response: calls=%d resp=%+v", geminiCalls.Load(), resp)
 	}
 
@@ -108,6 +108,13 @@ func TestRepairJSONAndUnmarshal(t *testing.T) {
 	}
 	if got.Title != "Binary Search" || len(got.Tags) != 2 {
 		t.Fatalf("unexpected repaired struct: %+v", got)
+	}
+
+	// Trailing prose after root JSON object should also be stripped cleanly.
+	withTrailingProse := `Sure! {"title": "OS", "tags": ["kernel"]} Hope that helps!`
+	got2, err := UnmarshalRepaired[item](withTrailingProse)
+	if err != nil || got2.Title != "OS" {
+		t.Fatalf("trailing prose repair failed: got=%+v err=%v", got2, err)
 	}
 }
 

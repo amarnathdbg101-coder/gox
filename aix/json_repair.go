@@ -110,8 +110,13 @@ func balanceAndCleanJSON(s string) string {
 			trimTrailingComma(&buf)
 			if len(stack) > 0 && stack[len(stack)-1] == c {
 				stack = stack[:len(stack)-1]
+				buf.WriteByte(c)
+				if len(stack) == 0 {
+					return buf.String()
+				}
+			} else {
+				buf.WriteByte(c)
 			}
-			buf.WriteByte(c)
 		default:
 			buf.WriteByte(c)
 		}
