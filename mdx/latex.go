@@ -49,6 +49,21 @@ var (
 	macroArgRx     = regexp.MustCompile(`\\[a-zA-Z]+(?:\[[^\]]*\])?\{([^{}]*)\}`)
 	wordCmdRx      = regexp.MustCompile(`\\([a-zA-Z]+)`)
 	multiSpaceRx   = regexp.MustCompile(`\s{2,}`)
+
+	latexSpacingReplacer = strings.NewReplacer(
+		`\qquad`, "  ",
+		`\quad`, " ",
+		`\,`, " ",
+		`\;`, " ",
+		`\:`, " ",
+		`\!`, "",
+		`\ `, " ",
+		`\left`, "",
+		`\right`, "",
+		`\displaystyle`, "",
+	)
+	katexDelimStripReplacer = strings.NewReplacer(`\(`, "", `\)`, "", `\[`, "", `\]`, "", `$$`, "")
+	mathDelimNormReplacer   = strings.NewReplacer(`\[`, "$$", `\]`, "$$", `\(`, "$", `\)`, "$")
 )
 
 // SanitizeLaTeX universally cleans raw text containing LaTeX commands,
@@ -65,18 +80,7 @@ func SanitizeLaTeX(raw string) string {
 	s = escapedPunctRx.ReplaceAllString(s, `$1`)
 
 	// 2. Remove LaTeX spacing commands and keywords
-	s = strings.NewReplacer(
-		`\qquad`, "  ",
-		`\quad`, " ",
-		`\,`, " ",
-		`\;`, " ",
-		`\:`, " ",
-		`\!`, "",
-		`\ `, " ",
-		`\left`, "",
-		`\right`, "",
-		`\displaystyle`, "",
-	).Replace(s)
+	s = latexSpacingReplacer.Replace(s)
 
 	// 3. Compound structures: Fractions, Binomials & Roots
 	s = fracRx.ReplaceAllString(s, `($1 / $2)`)
@@ -109,7 +113,7 @@ func SanitizeLaTeX(raw string) string {
 	})
 
 	// 7. Strip isolated KaTeX delimiters
-	s = strings.NewReplacer(`\(`, "", `\)`, "", `\[`, "", `\]`, "", `$$`, "").Replace(s)
+	s = katexDelimStripReplacer.Replace(s)
 
 	// 8. Clean up spaces
 	s = multiSpaceRx.ReplaceAllString(s, " ")
@@ -170,5 +174,5 @@ func replaceDelimitersOutsideInlineCode(line string) string {
 }
 
 func replaceMathDelims(s string) string {
-	return strings.NewReplacer(`\[`, "$$", `\]`, "$$", `\(`, "$", `\)`, "$").Replace(s)
+	return mathDelimNormReplacer.Replace(s)
 }

@@ -52,6 +52,117 @@ var (
 	multiDotRx    = regexp.MustCompile(`\s*(\.\s*)+`)
 	multiCommaRx  = regexp.MustCompile(`\s*(,\s*)+`)
 	leadingPunct  = regexp.MustCompile(`^[\s.,;:]+`)
+
+	spokenEmojiAbbrevReplacer = strings.NewReplacer(
+		"💡", " Pro tip: ",
+		"⚠️", " Watch out, exam trap warning: ",
+		"🎯", " Key exam takeaway: ",
+		"🧠", " Intuition: ",
+		"📌", " Key concept: ",
+		"✅", " Correct: ",
+		"❌", " Misconception: ",
+		"🔥", " High yield topic: ",
+		"🚀", " Fast shortcut: ",
+		"⭐", " Important: ",
+		"✨", " ",
+		"w.r.t.", "with respect to ",
+		"w.r.t", "with respect to ",
+		"e.g.,", "for example, ",
+		"e.g.", "for example, ",
+		"i.e.,", "that is, ",
+		"i.e.", "that is, ",
+		"etc.", "etcetera ",
+		"approx.", "approximately ",
+		"eqn.", "equation ",
+		"eq.", "equation ",
+		"soln.", "solution ",
+		"vs.", "versus ",
+		"max.", "maximum ",
+		"min.", "minimum ",
+		"const.", "constant ",
+		"temp.", "temperature ",
+		"diff.", "differentiation ",
+	)
+	spokenSimpleFracReplacer = strings.NewReplacer(
+		"1/2", "one half",
+		"1/4", "one fourth",
+		"3/4", "three fourths",
+		"1/3", "one third",
+		"2/3", "two thirds",
+	)
+	spokenIntegralReplacer = strings.NewReplacer(
+		`\iint`, "double integral of ",
+		`\iiint`, "triple integral of ",
+		`\oint`, "contour integral of ",
+		`\int`, "integral of ",
+	)
+	spokenSumReplacer = strings.NewReplacer(
+		`\sum`, "summation of ",
+		`\prod`, "product of ",
+		`\partial`, "partial derivative of ",
+		`\nabla`, "del ",
+	)
+	spokenChemPhysReplacer = strings.NewReplacer(
+		`\rightleftharpoons`, " is in dynamic reversible equilibrium with ",
+		`⇌`, " is in dynamic reversible equilibrium with ",
+		"(aq)", " aqueous ",
+		"(s)", " solid ",
+		"(l)", " liquid ",
+		"(g)", " gas ",
+		"CaCO3", "calcium carbonate",
+		"CaCO_3", "calcium carbonate",
+		"CaO", "calcium oxide",
+		"NaCl", "sodium chloride",
+		"HCl", "hydrochloric acid",
+		"H2SO4", "sulfuric acid",
+		"H_2SO_4", "sulfuric acid",
+		"HNO3", "nitric acid",
+		"NaOH", "sodium hydroxide",
+		"KOH", "potassium hydroxide",
+		"CH4", "methane",
+		"NH3", "ammonia",
+		"CO2", "carbon dioxide",
+		"CO_2", "carbon dioxide",
+		"H2O", "water",
+		"H_2O", "water",
+		"v_0", "v zero",
+		"v_o", "v zero",
+		"v_i", "v initial",
+		"v_f", "v final",
+		"x_0", "x zero",
+		"t_0", "t zero",
+		"a_net", "net acceleration",
+		"F_net", "net force",
+		"m_total", "total mass",
+	)
+	spokenUnitVecReplacer = strings.NewReplacer(
+		`\hat{i}`, "unit vector i ",
+		`\hat{j}`, "unit vector j ",
+		`\hat{k}`, "unit vector k ",
+	)
+	spokenSIUnitReplacer = strings.NewReplacer(
+		`\Omega`, " ohms ",
+		`k\Omega`, " kiloohms ",
+		`M\Omega`, " megaohms ",
+		`\mu F`, " microfarads ",
+		`\mu C`, " microcoulombs ",
+		"kJ/mol", " kilojoules per mole ",
+		"J/mol", " joules per mole ",
+		"mol/L", " moles per liter ",
+		"°C", " degrees Celsius ",
+		"°F", " degrees Fahrenheit ",
+	)
+	spokenStrictStripReplacer = strings.NewReplacer(
+		`\`, "",
+		`$`, "",
+		`*`, "",
+		`#`, "",
+		`{`, " ",
+		`}`, " ",
+		`~`, " ",
+		`^`, " to the power of ",
+		`_`, " ",
+	)
 )
 
 func extractBracedContent(s string, startIdx int) (string, int) {
@@ -186,36 +297,7 @@ func GenerateSpokenTranscript(text string) string {
 	s = pedagogicalRx.ReplaceAllString(s, "$1, ")
 	s = blockquoteRx.ReplaceAllString(s, "")
 
-	s = strings.NewReplacer(
-		"💡", " Pro tip: ",
-		"⚠️", " Watch out, exam trap warning: ",
-		"🎯", " Key exam takeaway: ",
-		"🧠", " Intuition: ",
-		"📌", " Key concept: ",
-		"✅", " Correct: ",
-		"❌", " Misconception: ",
-		"🔥", " High yield topic: ",
-		"🚀", " Fast shortcut: ",
-		"⭐", " Important: ",
-		"✨", " ",
-		"w.r.t.", "with respect to ",
-		"w.r.t", "with respect to ",
-		"e.g.,", "for example, ",
-		"e.g.", "for example, ",
-		"i.e.,", "that is, ",
-		"i.e.", "that is, ",
-		"etc.", "etcetera ",
-		"approx.", "approximately ",
-		"eqn.", "equation ",
-		"eq.", "equation ",
-		"soln.", "solution ",
-		"vs.", "versus ",
-		"max.", "maximum ",
-		"min.", "minimum ",
-		"const.", "constant ",
-		"temp.", "temperature ",
-		"diff.", "differentiation ",
-	).Replace(s)
+	s = spokenEmojiAbbrevReplacer.Replace(s)
 
 	s = tableSeparatorRx.ReplaceAllString(s, " ")
 	s = strings.ReplaceAll(s, "|", ", ")
@@ -227,13 +309,7 @@ func GenerateSpokenTranscript(text string) string {
 
 	s = unwrapMacros(s)
 
-	s = strings.NewReplacer(
-		"1/2", "one half",
-		"1/4", "one fourth",
-		"3/4", "three fourths",
-		"1/3", "one third",
-		"2/3", "two thirds",
-	).Replace(s)
+	s = spokenSimpleFracReplacer.Replace(s)
 	s = percentageRx.ReplaceAllString(s, "$1 percent")
 
 	s = limWithCondRx.ReplaceAllStringFunc(s, func(m string) string {
@@ -250,21 +326,11 @@ func GenerateSpokenTranscript(text string) string {
 
 	s = intDefiniteRx.ReplaceAllString(s, "definite integral from $1 to $2 of ")
 	s = intSingleDefRx.ReplaceAllString(s, "definite integral from $1 to $2 of ")
-	s = strings.NewReplacer(
-		`\iint`, "double integral of ",
-		`\iiint`, "triple integral of ",
-		`\oint`, "contour integral of ",
-		`\int`, "integral of ",
-	).Replace(s)
+	s = spokenIntegralReplacer.Replace(s)
 
 	s = sumDefiniteRx.ReplaceAllString(s, "summation from $1 to $2 of ")
 	s = sumSingleDefRx.ReplaceAllString(s, "summation from $1 to $2 of ")
-	s = strings.NewReplacer(
-		`\sum`, "summation of ",
-		`\prod`, "product of ",
-		`\partial`, "partial derivative of ",
-		`\nabla`, "del ",
-	).Replace(s)
+	s = spokenSumReplacer.Replace(s)
 
 	s = replaceBalancedFrac(s)
 	s = replaceBalancedSqrt(s)
@@ -275,47 +341,11 @@ func GenerateSpokenTranscript(text string) string {
 	s = powerSingleRx.ReplaceAllString(s, "$1 to the power $2")
 
 	s = heatRx.ReplaceAllString(s, " reacts under heat to form ")
-	s = strings.NewReplacer(
-		`\rightleftharpoons`, " is in dynamic reversible equilibrium with ",
-		`⇌`, " is in dynamic reversible equilibrium with ",
-		"(aq)", " aqueous ",
-		"(s)", " solid ",
-		"(l)", " liquid ",
-		"(g)", " gas ",
-		"CaCO3", "calcium carbonate",
-		"CaCO_3", "calcium carbonate",
-		"CaO", "calcium oxide",
-		"NaCl", "sodium chloride",
-		"HCl", "hydrochloric acid",
-		"H2SO4", "sulfuric acid",
-		"H_2SO_4", "sulfuric acid",
-		"HNO3", "nitric acid",
-		"NaOH", "sodium hydroxide",
-		"KOH", "potassium hydroxide",
-		"CH4", "methane",
-		"NH3", "ammonia",
-		"CO2", "carbon dioxide",
-		"CO_2", "carbon dioxide",
-		"H2O", "water",
-		"H_2O", "water",
-		"v_0", "v zero",
-		"v_o", "v zero",
-		"v_i", "v initial",
-		"v_f", "v final",
-		"x_0", "x zero",
-		"t_0", "t zero",
-		"a_net", "net acceleration",
-		"F_net", "net force",
-		"m_total", "total mass",
-	).Replace(s)
+	s = spokenChemPhysReplacer.Replace(s)
 	s = subscriptRx.ReplaceAllString(s, "$1 $2")
 
 	s = vecSpokenRx.ReplaceAllString(s, "vector $1 ")
-	s = strings.NewReplacer(
-		`\hat{i}`, "unit vector i ",
-		`\hat{j}`, "unit vector j ",
-		`\hat{k}`, "unit vector k ",
-	).Replace(s)
+	s = spokenUnitVecReplacer.Replace(s)
 
 	s = bigONlogNRx.ReplaceAllString(s, "O of N log N linearithmic time")
 	s = bigOComplexRx.ReplaceAllString(s, "O of log N logarithmic time")
@@ -327,18 +357,7 @@ func GenerateSpokenTranscript(text string) string {
 
 	s = accelUnitRx.ReplaceAllString(s, " meters per second squared ")
 	s = speedUnitRx.ReplaceAllString(s, " meters per second ")
-	s = strings.NewReplacer(
-		`\Omega`, " ohms ",
-		`k\Omega`, " kiloohms ",
-		`M\Omega`, " megaohms ",
-		`\mu F`, " microfarads ",
-		`\mu C`, " microcoulombs ",
-		"kJ/mol", " kilojoules per mole ",
-		"J/mol", " joules per mole ",
-		"mol/L", " moles per liter ",
-		"°C", " degrees Celsius ",
-		"°F", " degrees Fahrenheit ",
-	).Replace(s)
+	s = spokenSIUnitReplacer.Replace(s)
 
 	s = wordCmdRx.ReplaceAllStringFunc(s, func(match string) string {
 		word := match[1:]
@@ -404,17 +423,7 @@ func GenerateSpokenTranscript(text string) string {
 	s = htmlTagRx.ReplaceAllString(s, " ")
 	s = katexDelimiterRx.ReplaceAllString(s, " ")
 
-	s = strings.NewReplacer(
-		`\`, "",
-		`$`, "",
-		`*`, "",
-		`#`, "",
-		`{`, " ",
-		`}`, " ",
-		`~`, " ",
-		`^`, " to the power of ",
-		`_`, " ",
-	).Replace(s)
+	s = spokenStrictStripReplacer.Replace(s)
 
 	s = multiSpaceRx.ReplaceAllString(s, " ")
 	s = strings.ReplaceAll(s, " .", ".")
