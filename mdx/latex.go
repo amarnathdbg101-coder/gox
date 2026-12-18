@@ -36,6 +36,7 @@ var operatorMap = map[string]string{
 	"therefore": "∴", "because": "∵",
 	"angle": "∠", "perp": "⊥", "parallel": "∥",
 	"hbar": "ℏ", "ell": "ℓ",
+	"hat": "^", "tilde": "~",
 }
 
 var (
@@ -43,22 +44,27 @@ var (
 	fracRx         = regexp.MustCompile(`\\frac\{([^{}]*)\}\{([^{}]*)\}`)
 	sqrtNthRx      = regexp.MustCompile(`\\sqrt\[([^\]]*)\]\{([^{}]*)\}`)
 	sqrtRx         = regexp.MustCompile(`\\sqrt\{([^{}]*)\}`)
+	vecCombiningRx = regexp.MustCompile(`\\vec\{([^{}]*)\}`)
 	macroArgRx     = regexp.MustCompile(`\\[a-zA-Z]+(?:\[[^\]]*\])?\{([^{}]*)\}`)
 	wordCmdRx      = regexp.MustCompile(`\\([a-zA-Z]+)`)
-	multiSpaceRx   = regexp.MustCompile(`[ \t]{2,}`)
+	multiSpaceRx   = regexp.MustCompile(`\s{2,}`)
 )
 
-// SanitizeLaTeX converts LaTeX math notation into clean, readable Unicode plain text.
-// Useful for notifications, plain-text previews, PDFs, TTS, and search indexing.
+// SanitizeLaTeX universally cleans raw text containing LaTeX commands,
+// mathematical notation, or accidental backslashes into clean Unicode text.
+// Unpredicted words (e.g., \cent, \example) have their backslashes stripped.
 func SanitizeLaTeX(raw string) string {
 	if raw == "" || !strings.Contains(raw, `\`) {
 		return raw
 	}
 
 	s := raw
+
+	// 1. Un-escape common punctuation: \%, \&, \$, \_, \#, \{, \}
 	s = escapedPunctRx.ReplaceAllString(s, `$1`)
 
-	replacer := strings.NewReplacer(
+	// 2. Remove LaTeX spacing commands and keywords
+	s = strings.NewReplacer(
 		`\qquad`, "  ",
 		`\quad`, " ",
 		`\,`, " ",
@@ -69,31 +75,41 @@ func SanitizeLaTeX(raw string) string {
 		`\left`, "",
 		`\right`, "",
 		`\displaystyle`, "",
-	)
-	s = replacer.Replace(s)
+	).Replace(s)
 
-	// Run twice to handle 1-level nested \frac or \sqrt.
-	for i := 0; i < 2; i++ {
-		s = fracRx.ReplaceAllString(s, `($1 / $2)`)
-		s = sqrtNthRx.ReplaceAllString(s, `$1√($2)`)
-		s = sqrtRx.ReplaceAllString(s, `√($1)`)
+	// 3. Compound structures: Fractions & Roots
+	s = fracRx.ReplaceAllString(s, `($1 / $2)`)
+	s = sqrtNthRx.ReplaceAllString(s, `$1√($2)`)
+	s = sqrtRx.ReplaceAllString(s, `√($1)`)
+	s = strings.ReplaceAll(s, `\sqrt`, "√")
+
+	// 4. Vectors
+	s = vecCombiningRx.ReplaceAllString(s, `$1⃗`)
+
+	// 5. Unpack any macro with arguments: \text{...}, \example{...}, \bold{...}
+	for i := 0; i < 5; i++ {
+		if !macroArgRx.MatchString(s) {
+			break
+		}
+		s = macroArgRx.ReplaceAllString(s, `$1`)
 	}
 
-	s = macroArgRx.ReplaceAllString(s, `$1`)
-
+	// 6. Universal Word Command Resolver
 	s = wordCmdRx.ReplaceAllStringFunc(s, func(match string) string {
-		cmd := match[1:]
-		if sym, ok := greekMap[cmd]; ok {
+		word := match[1:]
+		if sym, ok := greekMap[word]; ok {
 			return sym
 		}
-		if sym, ok := operatorMap[cmd]; ok {
-			return sym
+		if op, ok := operatorMap[word]; ok {
+			return op
 		}
-		return cmd
+		return word
 	})
 
-	s = strings.ReplaceAll(s, "{", "")
-	s = strings.ReplaceAll(s, "}", "")
+	// 7. Strip isolated KaTeX delimiters
+	s = strings.NewReplacer(`\(`, "", `\)`, "", `\[`, "", `\]`, "", `$$`, "").Replace(s)
+
+	// 8. Clean up spaces
 	s = multiSpaceRx.ReplaceAllString(s, " ")
 	return strings.TrimSpace(s)
 }

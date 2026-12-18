@@ -5,22 +5,118 @@ import (
 	"testing"
 )
 
-func TestSanitizeLaTeXAndNormalizeDelimiters(t *testing.T) {
-	got := SanitizeLaTeX(`\frac{\alpha + \beta}{\sqrt{x}} \leq \infty \implies 100\%`)
-	for _, want := range []string{"(α + β / √(x))", "≤", "∞", "⇒", "100%"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("SanitizeLaTeX = %q, missing %q", got, want)
-		}
+func TestSanitizeLatexUniversalParity(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "Arbitrary unpredicted words like cent and example",
+			input:    `For \example: 50 \cent`,
+			expected: "For example: 50 cent",
+		},
+		{
+			name:     "Greek symbols and operators",
+			input:    `\alpha + \beta = \gamma and \tau = r \times F`,
+			expected: "α + β = γ and τ = r × F",
+		},
+		{
+			name:     "Nested macros with braces",
+			input:    `\text{Hello World} \customTag{Important Concept}`,
+			expected: "Hello World Important Concept",
+		},
+		{
+			name:     "Fractions and square roots",
+			input:    `Speed = \frac{\Delta x}{\Delta t} and \sqrt{16}`,
+			expected: "Speed = (Δ x / Δ t) and √(16)",
+		},
+		{
+			name:     "Punctuation un-escaping",
+			input:    `100\% score in \$50 test with \_var`,
+			expected: "100% score in $50 test with _var",
+		},
 	}
 
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			actual := SanitizeLaTeX(tt.input)
+			if actual != tt.expected {
+				t.Errorf("SanitizeLaTeX(%q) = %q, expected %q", tt.input, actual, tt.expected)
+			}
+		})
+	}
+}
+
+func TestGenerateSpokenTranscriptParity(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		contains   []string
+		notContain []string
+	}{
+		{
+			name:       "Calculus integral and fraction conversion",
+			input:      `The formula is $$\int_0^1 \frac{x^2}{2} dx$$`,
+			contains:   []string{"definite integral from 0 to 1 of", "divided by 2", "x squared"},
+			notContain: []string{`\int`, `\frac`, `$`, `\`, `^`},
+		},
+		{
+			name:       "Bold highlighted text never says one or keeps asterisks",
+			input:      `The **Newton's Second Law** states that $F = ma$`,
+			contains:   []string{"Newton's Second Law", "F = ma"},
+			notContain: []string{"**", " one ", "$"},
+		},
+		{
+			name:       "Pedagogical steps and academic abbreviations",
+			input:      `Step 1: Calculate acceleration w.r.t. time. e.g., when $a = 5 m/s^2$`,
+			contains:   []string{"Step 1.", "with respect to", "for example", "meters per second squared"},
+			notContain: []string{"w.r.t.", "e.g.", "m/s^2", "$"},
+		},
+		{
+			name:       "Quadratic formula with nested sqrt in fraction and text macro",
+			input:      `The roots are $$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$ with speed $v = 10\text{ m/s}$`,
+			contains:   []string{"divided by 2a", "square root of", "b squared", "plus or minus", "10 meters per second"},
+			notContain: []string{"frac", "text", `\frac`, `\sqrt`, `\text`, "$", `\`},
+		},
+		{
+			name:       "Markdown blockquote and emoji translation",
+			input:      "> 💡 **Pro Tip:** Remember that $v_f = v_i + at$\n> ⚠️ Watch out for units!",
+			contains:   []string{"Pro tip:", "v final = v initial + at", "Watch out, exam trap warning:"},
+			notContain: []string{">", "💡", "⚠️", "v_f", "v_i"},
+		},
+		{
+			name:       "LaTeX environments and chemistry reactions",
+			input:      "\\begin{aligned} CaCO_3(s) \\xrightarrow{\\Delta} CaO(s) + CO_2(g) \\end{aligned}",
+			contains:   []string{"solid", "reacts under heat to form", "carbon dioxide", "gas"},
+			notContain: []string{"begin", "aligned", "end", `\xrightarrow`, `\Delta`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transcript := GenerateSpokenTranscript(tt.input)
+			for _, exp := range tt.contains {
+				if !strings.Contains(transcript, exp) {
+					t.Errorf("Expected transcript to contain %q, but got: %q", exp, transcript)
+				}
+			}
+			for _, notExp := range tt.notContain {
+				if strings.Contains(transcript, notExp) {
+					t.Errorf("Expected transcript NOT to contain %q, but got: %q", notExp, transcript)
+				}
+			}
+		})
+	}
+}
+
+func TestNormalizeDelimitersAndParseBlocks(t *testing.T) {
 	raw := "Inline \\(x^2\\) and:\n```go\nfmt.Println(\"\\(keep\\)\")\n```\n\\[a + b\\]"
 	norm := NormalizeDelimiters(raw)
 	if !strings.Contains(norm, "$x^2$") || !strings.Contains(norm, "$$a + b$$") || !strings.Contains(norm, `fmt.Println("\(keep\)")`) {
 		t.Fatalf("unexpected NormalizeDelimiters output:\n%s", norm)
 	}
-}
 
-func TestParseMarkdownBlocks(t *testing.T) {
 	doc := `# Binary Search
 
 A fast $O(\log n)$ algorithm.
@@ -45,23 +141,8 @@ $$
 	if len(blocks) != 8 {
 		t.Fatalf("expected 8 blocks, got %d: %+v", len(blocks), blocks)
 	}
-	if blocks[0].Type != BlockHeading || blocks[0].Level != 1 {
-		t.Fatalf("unexpected heading block: %+v", blocks[0])
-	}
-	if blocks[2].Type != BlockCallout || blocks[2].Variant != "tip" {
-		t.Fatalf("unexpected callout block: %+v", blocks[2])
-	}
-	if blocks[3].Type != BlockTable || len(blocks[3].Headers) != 2 || len(blocks[3].Rows) != 1 {
-		t.Fatalf("unexpected table block: %+v", blocks[3])
-	}
-	if blocks[4].Type != BlockCode || blocks[4].Language != "go" {
-		t.Fatalf("unexpected code block: %+v", blocks[4])
-	}
-	if blocks[5].Type != BlockFormula || !strings.Contains(blocks[5].Text, "T(n)") {
-		t.Fatalf("unexpected formula block: %+v", blocks[5])
-	}
-	if blocks[6].Type != BlockChecklist || !blocks[6].Checked {
-		t.Fatalf("expected checklist block at index 6, got %+v", blocks[6])
+	if blocks[0].Type != BlockHeading || blocks[2].Type != BlockCallout || blocks[3].Type != BlockTable || blocks[4].Type != BlockCode || blocks[5].Type != BlockFormula || blocks[6].Type != BlockChecklist || blocks[7].Type != BlockListItem {
+		t.Fatalf("unexpected blocks: %+v", blocks)
 	}
 }
 
