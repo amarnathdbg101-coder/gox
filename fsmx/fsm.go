@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -196,17 +197,23 @@ func (m *Machine[S, E, D]) History() []TransitionRecord[S, E] {
 	return out
 }
 
-// ToMermaid exports the state transition graph in Mermaid stateDiagram-v2 format.
+// ToMermaid exports the state transition graph in deterministic Mermaid stateDiagram-v2 format.
 func (m *Machine[S, E, D]) ToMermaid() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	var b strings.Builder
-	b.WriteString("stateDiagram-v2\n")
+	lines := make([]string, 0)
 	for from, edges := range m.transitions {
 		for ev, rule := range edges {
-			fmt.Fprintf(&b, "    %v --> %v : %v\n", from, rule.to, ev)
+			lines = append(lines, fmt.Sprintf("    %v --> %v : %v\n", from, rule.to, ev))
 		}
+	}
+	slices.Sort(lines)
+
+	var b strings.Builder
+	b.WriteString("stateDiagram-v2\n")
+	for _, line := range lines {
+		b.WriteString(line)
 	}
 	return b.String()
 }
