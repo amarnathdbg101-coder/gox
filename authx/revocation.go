@@ -55,7 +55,8 @@ func WithRevocationMaxEntries(maxEntries int) RevocationOption {
 	}
 }
 
-// NewRevocationStore creates a 64-shard revocation store with a default 5-minute background sweep.
+// NewRevocationStore creates a 64-shard revocation store.
+// Expired entries are evicted lazily on lookup; pass WithRevocationSweepInterval to also run periodic background cleanup.
 func NewRevocationStore(opts ...RevocationOption) *RevocationStore {
 	s := &RevocationStore{
 		maxPerShard: defaultMaxPerShard,

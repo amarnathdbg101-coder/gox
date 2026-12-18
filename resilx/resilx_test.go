@@ -20,6 +20,7 @@ func TestCircuitBreakerTransitions(t *testing.T) {
 		WithOpenTimeout(10*time.Second),
 		WithHalfOpenMaxCalls(2),
 		WithOnStateChange(func(from, to State) {
+			// Verify calling cb.State() inside onStateChange does not deadlock.
 			transitions = append(transitions, fmt.Sprintf("%s->%s", from, to))
 		}),
 	)

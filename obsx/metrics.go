@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -246,16 +247,19 @@ func (r *Registry) WritePrometheus(w io.Writer) error {
 	}
 	r.mu.RUnlock()
 
+	slices.SortFunc(counters, func(a, b *Counter) int { return strings.Compare(a.name, b.name) })
 	for _, c := range counters {
 		if _, err := fmt.Fprintf(w, "# TYPE %s counter\n%s %d\n", c.name, c.name, c.Value()); err != nil {
 			return err
 		}
 	}
+	slices.SortFunc(gauges, func(a, b *Gauge) int { return strings.Compare(a.name, b.name) })
 	for _, g := range gauges {
 		if _, err := fmt.Fprintf(w, "# TYPE %s gauge\n%s %d\n", g.name, g.name, g.Value()); err != nil {
 			return err
 		}
 	}
+	slices.SortFunc(hists, func(a, b *Histogram) int { return strings.Compare(a.name, b.name) })
 	for _, h := range hists {
 		snap := h.Snapshot()
 		if _, err := fmt.Fprintf(

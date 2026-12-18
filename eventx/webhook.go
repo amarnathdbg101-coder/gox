@@ -56,11 +56,14 @@ func verifyWebhookAt(secret, payload []byte, header string, tolerance time.Durat
 	}
 
 	if tolerance > 0 {
-		diff := now.Unix() - tsSec
-		if diff < 0 {
-			diff = -diff
+		nowSec := now.Unix()
+		var diff uint64
+		if nowSec >= tsSec {
+			diff = uint64(nowSec - tsSec)
+		} else {
+			diff = uint64(tsSec - nowSec)
 		}
-		if time.Duration(diff)*time.Second > tolerance {
+		if diff > uint64(tolerance.Seconds()) {
 			return ErrSignatureExpired
 		}
 	}

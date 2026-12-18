@@ -130,9 +130,13 @@ func NewCircuitBreaker(opts ...BreakerOption) *CircuitBreaker {
 // State returns the current breaker state (updating Open -> HalfOpen if openTimeout elapsed).
 func (cb *CircuitBreaker) State() State {
 	cb.mu.Lock()
-	defer cb.mu.Unlock()
-	cb.maybeTransitionToHalfOpen(cb.nowFn())
-	return cb.state
+	fn, from, to := cb.maybeTransitionToHalfOpen(cb.nowFn())
+	st := cb.state
+	cb.mu.Unlock()
+	if fn != nil {
+		fn(from, to)
+	}
+	return st
 }
 
 // Execute runs fn guarded by the circuit breaker.
@@ -152,32 +156,34 @@ func Execute[T any](ctx context.Context, cb *CircuitBreaker, fn func(context.Con
 
 func (cb *CircuitBreaker) beforeCall() error {
 	cb.mu.Lock()
-	defer cb.mu.Unlock()
+	fn, from, to := cb.maybeTransitionToHalfOpen(cb.nowFn())
 
-	now := cb.nowFn()
-	cb.maybeTransitionToHalfOpen(now)
-
+	var err error
 	switch cb.state {
 	case StateClosed:
-		return nil
 	case StateOpen:
-		return ErrCircuitOpen
+		err = ErrCircuitOpen
 	case StateHalfOpen:
 		if cb.halfOpenInFlight >= cb.halfOpenMaxCalls {
-			return ErrCircuitOpen
+			err = ErrCircuitOpen
+		} else {
+			cb.halfOpenInFlight++
 		}
-		cb.halfOpenInFlight++
-		return nil
-	default:
-		return nil
 	}
+	cb.mu.Unlock()
+
+	if fn != nil {
+		fn(from, to)
+	}
+	return err
 }
 
 func (cb *CircuitBreaker) afterCall(err error) {
 	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
 	failed := cb.isFailure(err)
+
+	var fn func(State, State)
+	var from, to State
 
 	switch cb.state {
 	case StateClosed:
@@ -185,7 +191,7 @@ func (cb *CircuitBreaker) afterCall(err error) {
 		if cb.windowCount >= cb.minSamples {
 			ratio := float64(cb.failureCount) / float64(cb.windowCount)
 			if ratio >= cb.failureThreshold {
-				cb.setState(StateOpen)
+				fn, from, to = cb.setState(StateOpen)
 			}
 		}
 	case StateHalfOpen:
@@ -193,14 +199,19 @@ func (cb *CircuitBreaker) afterCall(err error) {
 			cb.halfOpenInFlight--
 		}
 		if failed {
-			cb.setState(StateOpen)
-			return
+			fn, from, to = cb.setState(StateOpen)
+		} else {
+			cb.halfOpenSuccess++
+			if cb.halfOpenSuccess >= cb.halfOpenMaxCalls {
+				cb.resetWindow()
+				fn, from, to = cb.setState(StateClosed)
+			}
 		}
-		cb.halfOpenSuccess++
-		if cb.halfOpenSuccess >= cb.halfOpenMaxCalls {
-			cb.resetWindow()
-			cb.setState(StateClosed)
-		}
+	}
+	cb.mu.Unlock()
+
+	if fn != nil {
+		fn(from, to)
 	}
 }
 
@@ -226,16 +237,17 @@ func (cb *CircuitBreaker) resetWindow() {
 	cb.failureCount = 0
 }
 
-func (cb *CircuitBreaker) maybeTransitionToHalfOpen(now time.Time) {
+func (cb *CircuitBreaker) maybeTransitionToHalfOpen(now time.Time) (func(State, State), State, State) {
 	if cb.state == StateOpen && now.Sub(cb.openedAt) >= cb.openTimeout {
-		cb.setState(StateHalfOpen)
+		return cb.setState(StateHalfOpen)
 	}
+	return nil, cb.state, cb.state
 }
 
-func (cb *CircuitBreaker) setState(to State) {
+func (cb *CircuitBreaker) setState(to State) (func(State, State), State, State) {
 	from := cb.state
 	if from == to {
-		return
+		return nil, from, to
 	}
 	cb.state = to
 	if to == StateOpen {
@@ -246,7 +258,5 @@ func (cb *CircuitBreaker) setState(to State) {
 		cb.halfOpenInFlight = 0
 		cb.halfOpenSuccess = 0
 	}
-	if cb.onStateChange != nil {
-		cb.onStateChange(from, to)
-	}
+	return cb.onStateChange, from, to
 }

@@ -17,7 +17,7 @@ func SafeJoin(baseDir, relPath string) (string, error) {
 	if strings.ContainsRune(relPath, '\x00') || strings.ContainsRune(baseDir, '\x00') {
 		return "", ErrPathTraversal
 	}
-	if filepath.IsAbs(relPath) || strings.HasPrefix(relPath, "/") || strings.HasPrefix(relPath, "\\") {
+	if filepath.IsAbs(relPath) || filepath.VolumeName(relPath) != "" || strings.HasPrefix(relPath, "/") || strings.HasPrefix(relPath, "\\") {
 		return "", ErrPathTraversal
 	}
 

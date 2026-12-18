@@ -481,7 +481,16 @@ func (q *Queue) schedulerLoop(dispatchCh chan<- *scheduledItem) {
 
 func (q *Queue) executeItem(item *scheduledItem) {
 	q.inFlight.Add(1)
-	defer q.inFlight.Add(-1)
+	defer func() {
+		if q.inFlight.Add(-1) == 0 {
+			q.mu.Lock()
+			closed := q.closed
+			q.mu.Unlock()
+			if closed {
+				q.signal()
+			}
+		}
+	}()
 
 	q.mu.Lock()
 	handler := q.handlers[item.job.Type]
