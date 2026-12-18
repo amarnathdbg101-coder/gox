@@ -116,6 +116,13 @@ func TestRepairJSONAndUnmarshal(t *testing.T) {
 	if err != nil || got2.Title != "OS" {
 		t.Fatalf("trailing prose repair failed: got=%+v err=%v", got2, err)
 	}
+
+	// Unescaped raw newlines inside JSON string values should be escaped cleanly.
+	withRawNewline := "{\"title\": \"Line1\nLine2\", \"tags\": [\"a\"]}"
+	got3, err := UnmarshalRepaired[item](withRawNewline)
+	if err != nil || got3.Title != "Line1\nLine2" {
+		t.Fatalf("raw newline repair failed: got=%+v err=%v", got3, err)
+	}
 }
 
 func BenchmarkRepairJSON(b *testing.B) {

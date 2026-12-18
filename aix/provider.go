@@ -143,9 +143,10 @@ func NewRouter(opts ...RouterOption) *Router {
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, r.network, addr)
 		},
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 25,
-		IdleConnTimeout:     90 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   25,
+		IdleConnTimeout:       90 * time.Second,
 	}
 
 	r.client = &http.Client{Timeout: r.timeout, Transport: transport}
@@ -442,15 +443,18 @@ func NewOpenAIAdapter(name, baseURL, defaultModel string) ProviderAdapter {
 	if strings.TrimSpace(name) == "" {
 		name = "openai"
 	}
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = "https://api.openai.com/v1/chat/completions"
+	ep := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if ep == "" {
+		ep = "https://api.openai.com/v1/chat/completions"
+	} else if strings.HasSuffix(ep, "/v1") {
+		ep += "/chat/completions"
 	}
 	if strings.TrimSpace(defaultModel) == "" {
 		defaultModel = "gpt-4o-mini"
 	}
 	return &openAIAdapter{
 		name:         name,
-		endpoint:     strings.TrimSpace(baseURL),
+		endpoint:     ep,
 		defaultModel: defaultModel,
 	}
 }

@@ -80,17 +80,26 @@ func balanceAndCleanJSON(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if inString {
-			buf.WriteByte(c)
 			if escaped {
+				buf.WriteByte(c)
 				escaped = false
 				continue
 			}
-			if c == '\\' {
+			switch c {
+			case '\\':
+				buf.WriteByte(c)
 				escaped = true
-				continue
-			}
-			if c == '"' {
+			case '"':
+				buf.WriteByte(c)
 				inString = false
+			case '\n':
+				buf.WriteString(`\n`)
+			case '\r':
+				buf.WriteString(`\r`)
+			case '\t':
+				buf.WriteString(`\t`)
+			default:
+				buf.WriteByte(c)
 			}
 			continue
 		}
