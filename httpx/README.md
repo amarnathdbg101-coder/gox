@@ -80,7 +80,7 @@ if err := httpx.ListenAndServeGraceful(ctx, srv, 10*time.Second); err != nil {
 
 | Helper | Purpose |
 | :--- | :--- |
-| `httpx.NewClient(opts...)` | Pooled client with `WithTimeout`, `WithResponseHeaderTimeout`, `WithRetries`, `WithMaxBodyBytes`, `WithTransport` |
+| `httpx.NewClient(opts...)` | Pooled client with `WithTimeout`, `WithResponseHeaderTimeout`, `WithNetwork` (`tcp`/`tcp4`/`tcp6`), `WithRetries`, `WithMaxBodyBytes`, `WithTransport` |
 | `httpx.GetJSON[T]` / `PostJSON[Req, Res]` / `DoJSON[T]` | Size-limited, leak-free typed JSON client calls |
 | `httpx.DecodeJSON[T](w, r, maxBytes)` | Strict JSON body decoder with exact syntax/type/size errors |
 | `httpx.WriteJSON` / `WriteError` | Clean JSON responses (`204 No Content` safe) |

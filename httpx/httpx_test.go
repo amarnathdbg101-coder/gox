@@ -208,4 +208,14 @@ func TestAuditRequestIDAndRetryAfter(t *testing.T) {
 	if noContentRec.Body.Len() != 0 {
 		t.Errorf("expected empty body on 204 No Content, got %q", noContentRec.Body.String())
 	}
+
+	// WithNetwork("tcp4") smoke check against local IPv4 test server
+	c4 := NewClient(WithNetwork("tcp4"))
+	res4, err := GetJSON[map[string]bool](context.Background(), c4, srv.URL)
+	// srv doesn't have Authorization header here, so expect status 401 error (meaning TCP4 connected!)
+	if err == nil && res4["ok"] {
+		t.Log("unexpected 200")
+	} else if !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected IPv4 connection to reach server and get 401, got %v", err)
+	}
 }

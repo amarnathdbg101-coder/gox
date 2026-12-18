@@ -78,6 +78,25 @@ func WithTransport(rt http.RoundTripper) ClientOption {
 	}
 }
 
+// WithNetwork DialContext ka network ("tcp", "tcp4", ya "tcp6") set karta hai.
+// .env me HTTP_NETWORK=tcp4 rakhkar IPv6 geo-blocks se bacha ja sakta hai aur baad me bina code badle switch kar sakte hain.
+func WithNetwork(network string) ClientOption {
+	return func(c *Client) {
+		if network != "tcp" && network != "tcp4" && network != "tcp6" {
+			return
+		}
+		if tr, ok := c.httpClient.Transport.(*http.Transport); ok {
+			dialer := &net.Dialer{
+				Timeout:   3 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}
+			tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, addr)
+			}
+		}
+	}
+}
+
 // NewClient ek production-tuned HTTP client banata hai (connection pooling + dial/header timeouts).
 func NewClient(opts ...ClientOption) *Client {
 	transport := &http.Transport{
