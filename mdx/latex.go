@@ -42,6 +42,7 @@ var operatorMap = map[string]string{
 var (
 	escapedPunctRx = regexp.MustCompile(`\\([%&_\$#{}\\])`)
 	fracRx         = regexp.MustCompile(`\\frac\{([^{}]*)\}\{([^{}]*)\}`)
+	binomRx        = regexp.MustCompile(`\\binom\{([^{}]*)\}\{([^{}]*)\}`)
 	sqrtNthRx      = regexp.MustCompile(`\\sqrt\[([^\]]*)\]\{([^{}]*)\}`)
 	sqrtRx         = regexp.MustCompile(`\\sqrt\{([^{}]*)\}`)
 	vecCombiningRx = regexp.MustCompile(`\\vec\{([^{}]*)\}`)
@@ -77,8 +78,9 @@ func SanitizeLaTeX(raw string) string {
 		`\displaystyle`, "",
 	).Replace(s)
 
-	// 3. Compound structures: Fractions & Roots
+	// 3. Compound structures: Fractions, Binomials & Roots
 	s = fracRx.ReplaceAllString(s, `($1 / $2)`)
+	s = binomRx.ReplaceAllString(s, `C($1, $2)`)
 	s = sqrtNthRx.ReplaceAllString(s, `$1√($2)`)
 	s = sqrtRx.ReplaceAllString(s, `√($1)`)
 	s = strings.ReplaceAll(s, `\sqrt`, "√")
@@ -115,7 +117,7 @@ func SanitizeLaTeX(raw string) string {
 }
 
 // NormalizeDelimiters converts LaTeX \(...\) and \[...\] delimiters into KaTeX/Markdown
-// compatible $...$ and $$...$$ delimiters while leaving fenced code blocks untouched.
+// compatible $...$ and $$...$$ delimiters while leaving fenced and inline code blocks untouched.
 func NormalizeDelimiters(raw string) string {
 	if raw == "" || (!strings.Contains(raw, `\(`) && !strings.Contains(raw, `\[`)) {
 		return raw
@@ -125,18 +127,48 @@ func NormalizeDelimiters(raw string) string {
 	inFence := false
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			inFence = !inFence
 			continue
 		}
 		if inFence {
 			continue
 		}
-		line = strings.ReplaceAll(line, `\[`, "$$")
-		line = strings.ReplaceAll(line, `\]`, "$$")
-		line = strings.ReplaceAll(line, `\(`, "$")
-		line = strings.ReplaceAll(line, `\)`, "$")
-		lines[i] = line
+		lines[i] = replaceDelimitersOutsideInlineCode(line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func replaceDelimitersOutsideInlineCode(line string) string {
+	if !strings.Contains(line, "`") {
+		return replaceMathDelims(line)
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	inCode := false
+	segStart := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == '`' {
+			seg := line[segStart:i]
+			if inCode {
+				b.WriteString(seg)
+			} else {
+				b.WriteString(replaceMathDelims(seg))
+			}
+			b.WriteByte('`')
+			inCode = !inCode
+			segStart = i + 1
+		}
+	}
+	tail := line[segStart:]
+	if inCode {
+		b.WriteString(tail)
+	} else {
+		b.WriteString(replaceMathDelims(tail))
+	}
+	return b.String()
+}
+
+func replaceMathDelims(s string) string {
+	return strings.NewReplacer(`\[`, "$$", `\]`, "$$", `\(`, "$", `\)`, "$").Replace(s)
 }

@@ -111,10 +111,15 @@ func TestGenerateSpokenTranscriptParity(t *testing.T) {
 }
 
 func TestNormalizeDelimitersAndParseBlocks(t *testing.T) {
-	raw := "Inline \\(x^2\\) and:\n```go\nfmt.Println(\"\\(keep\\)\")\n```\n\\[a + b\\]"
+	raw := "Inline \\(x^2\\), literal `\\(keep_inline\\)`, and:\n```go\nfmt.Println(\"\\(keep\\)\")\n```\n\\[a + b\\]"
 	norm := NormalizeDelimiters(raw)
-	if !strings.Contains(norm, "$x^2$") || !strings.Contains(norm, "$$a + b$$") || !strings.Contains(norm, `fmt.Println("\(keep\)")`) {
+	if !strings.Contains(norm, "$x^2$") || !strings.Contains(norm, "$$a + b$$") || !strings.Contains(norm, "`\\(keep_inline\\)`") || !strings.Contains(norm, `fmt.Println("\(keep\)")`) {
 		t.Fatalf("unexpected NormalizeDelimiters output:\n%s", norm)
+	}
+
+	plain := PlainText("# **Binary** [Search](https://example.com)\n\nUse `mid` with $\\alpha$")
+	if plain != "Binary Search Use mid with $α$" {
+		t.Fatalf("unexpected PlainText: %q", plain)
 	}
 
 	doc := `# Binary Search

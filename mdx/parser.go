@@ -1,8 +1,17 @@
 package mdx
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
+)
+
+var (
+	mdLinkRx = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]+\)`)
+	mdBoldRx = regexp.MustCompile(`\*\*([^*]+)\*\*|__([^_]+)__`)
+	mdItalRx = regexp.MustCompile(`\*([^*]+)\*|_([^_]+)_`)
+	mdStrike = regexp.MustCompile(`~~([^~]+)~~`)
+	mdCodeRx = regexp.MustCompile("`([^`]+)`")
 )
 
 // BlockType identifies a parsed Markdown AST block.
@@ -25,7 +34,8 @@ const (
 type Block struct {
 	Type     BlockType  `json:"type"`
 	Text     string     `json:"text,omitempty"`
-	Level    int        `json:"level,omitempty"`    // Heading level (1..6) or list order
+	Level    int        `json:"level,omitempty"`    // Heading level (1..6) or ordered list number
+	Indent   int        `json:"indent,omitempty"`   // Nesting depth for indented list items
 	Language string     `json:"language,omitempty"` // Code block language
 	Checked  bool       `json:"checked,omitempty"`  // Checklist state
 	Variant  string     `json:"variant,omitempty"`  // Callout variant: note, tip, warning, important, caution
@@ -229,14 +239,14 @@ func Parse(markdown string) []Block {
 		// 8. Checklist (- [ ] / - [x])
 		if checked, text, ok := parseChecklist(trimmed); ok {
 			flushPara()
-			blocks = append(blocks, Block{Type: BlockChecklist, Checked: checked, Text: text})
+			blocks = append(blocks, Block{Type: BlockChecklist, Checked: checked, Indent: leadingIndent(rawLine), Text: text})
 			continue
 		}
 
 		// 9. Ordered or Bullet List Item
 		if order, text, ok := parseListItem(trimmed); ok {
 			flushPara()
-			blocks = append(blocks, Block{Type: BlockListItem, Level: order, Text: text})
+			blocks = append(blocks, Block{Type: BlockListItem, Level: order, Indent: leadingIndent(rawLine), Text: text})
 			continue
 		}
 
@@ -262,6 +272,17 @@ func Parse(markdown string) []Block {
 	return blocks
 }
 
+// StripInlineMarkdown removes inline formatting (**bold**, *italic*, `code`, [link](url))
+// while preserving readable text.
+func StripInlineMarkdown(s string) string {
+	s = mdLinkRx.ReplaceAllString(s, `$1`)
+	s = mdCodeRx.ReplaceAllString(s, `$1`)
+	s = mdBoldRx.ReplaceAllString(s, `$1$2`)
+	s = mdItalRx.ReplaceAllString(s, `$1$2`)
+	s = mdStrike.ReplaceAllString(s, `$1`)
+	return s
+}
+
 // PlainText extracts clean plain text from Markdown + LaTeX for search indexing or previews.
 func PlainText(markdown string) string {
 	blocks := Parse(markdown)
@@ -273,6 +294,8 @@ func PlainText(markdown string) string {
 		txt := blk.Text
 		if blk.Type == BlockFormula {
 			txt = SanitizeLaTeX(txt)
+		} else if blk.Type != BlockCode {
+			txt = SanitizeLaTeX(StripInlineMarkdown(txt))
 		}
 		if txt == "" {
 			continue
@@ -283,6 +306,20 @@ func PlainText(markdown string) string {
 		b.WriteString(txt)
 	}
 	return b.String()
+}
+
+func leadingIndent(rawLine string) int {
+	spaces := 0
+	for i := 0; i < len(rawLine); i++ {
+		if rawLine[i] == ' ' {
+			spaces++
+		} else if rawLine[i] == '\t' {
+			spaces += 2
+		} else {
+			break
+		}
+	}
+	return spaces / 2
 }
 
 func parseHeading(line string) (int, string, bool) {
