@@ -2,9 +2,10 @@ package mwx
 
 import (
 	"context"
-	"crypto/subtle"
 	"net/http"
 	"strings"
+
+	"github.com/amarnathdbg101-coder/gox/authx"
 )
 
 // BasicAuth HTTP Basic Authentication enforce karta hai constant-time comparison ke saath (timing-attack safe).
@@ -27,9 +28,9 @@ func BasicAuth(realm string, validator func(username, password string) bool) Mid
 	}
 }
 
-// ConstantTimeEqual do strings ko timing-attack safe tareeke se compare karta hai (passwords/API keys ke liye).
+// ConstantTimeEqual do strings ko timing-attack safe tareeke se compare karta hai (authx.ConstantTimeEqual ko delegate karta hai).
 func ConstantTimeEqual(a, b string) bool {
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+	return authx.ConstantTimeEqual(a, b)
 }
 
 // BearerAuth Authorization: Bearer <token> header extract karke validator se verify karta hai.
