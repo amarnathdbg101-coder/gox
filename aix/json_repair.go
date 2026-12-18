@@ -1,0 +1,142 @@
+package aix
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+)
+
+// RepairJSON cleans common LLM JSON formatting issues:
+// - Strips ```json ... ``` markdown code fences and surrounding prose
+// - Removes trailing commas before } or ]
+// - Balances unclosed strings, brackets, and braces from truncated outputs
+func RepairJSON(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ErrInvalidJSON
+	}
+
+	// Strip markdown code fences if present.
+	if idx := strings.Index(s, "```"); idx >= 0 {
+		after := s[idx+3:]
+		if nl := strings.IndexByte(after, '\n'); nl >= 0 {
+			after = after[nl+1:]
+		}
+		if end := strings.LastIndex(after, "```"); end >= 0 {
+			s = strings.TrimSpace(after[:end])
+		} else {
+			s = strings.TrimSpace(after)
+		}
+	}
+
+	// Trim leading prose before first '{' or '['.
+	startObj := strings.IndexByte(s, '{')
+	startArr := strings.IndexByte(s, '[')
+	start := -1
+	if startObj >= 0 && startArr >= 0 {
+		start = min(startObj, startArr)
+	} else if startObj >= 0 {
+		start = startObj
+	} else if startArr >= 0 {
+		start = startArr
+	}
+	if start < 0 {
+		return "", ErrInvalidJSON
+	}
+	s = s[start:]
+
+	if json.Valid([]byte(s)) {
+		return s, nil
+	}
+
+	repaired := balanceAndCleanJSON(s)
+	if json.Valid([]byte(repaired)) {
+		return repaired, nil
+	}
+	return "", ErrInvalidJSON
+}
+
+// UnmarshalRepaired repairs LLM output and unmarshals it directly into T.
+func UnmarshalRepaired[T any](raw string) (T, error) {
+	var out T
+	cleaned, err := RepairJSON(raw)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal([]byte(cleaned), &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func balanceAndCleanJSON(s string) string {
+	var buf bytes.Buffer
+	buf.Grow(len(s) + 16)
+
+	stack := make([]byte, 0, 16)
+	inString := false
+	escaped := false
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			buf.WriteByte(c)
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+
+		switch c {
+		case '"':
+			inString = true
+			buf.WriteByte(c)
+		case '{':
+			stack = append(stack, '}')
+			buf.WriteByte(c)
+		case '[':
+			stack = append(stack, ']')
+			buf.WriteByte(c)
+		case '}', ']':
+			// Remove trailing comma immediately before closing delimiter.
+			trimTrailingComma(&buf)
+			if len(stack) > 0 && stack[len(stack)-1] == c {
+				stack = stack[:len(stack)-1]
+			}
+			buf.WriteByte(c)
+		default:
+			buf.WriteByte(c)
+		}
+	}
+
+	if inString {
+		if escaped {
+			buf.WriteByte('\\')
+		}
+		buf.WriteByte('"')
+	}
+	trimTrailingComma(&buf)
+	for i := len(stack) - 1; i >= 0; i-- {
+		buf.WriteByte(stack[i])
+	}
+	return buf.String()
+}
+
+func trimTrailingComma(buf *bytes.Buffer) {
+	b := buf.Bytes()
+	i := len(b) - 1
+	for i >= 0 && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i--
+	}
+	if i >= 0 && b[i] == ',' {
+		buf.Truncate(i)
+	}
+}
