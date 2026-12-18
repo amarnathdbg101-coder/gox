@@ -248,6 +248,9 @@ func (m *JWTManager) Sign(claims Claims) (string, error) {
 // Verify parses, cryptographically verifies, and validates a compact JWT string.
 func (m *JWTManager) Verify(token string) (Claims, error) {
 	var zero Claims
+	if len(token) == 0 || len(token) > 16*1024 {
+		return zero, ErrMalformedToken
+	}
 
 	dot1 := strings.IndexByte(token, '.')
 	if dot1 <= 0 {

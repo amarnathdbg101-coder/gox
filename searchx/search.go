@@ -229,7 +229,7 @@ func (idx *Index[T]) Search(query string, opts ...SearchOption) []SearchResult[T
 			if strings.HasPrefix(term, qt) {
 				weight = 0.7
 			} else if cfg.maxEdits > 0 && len(qt) >= 3 && absInt(len(term)-len(qt)) <= cfg.maxEdits {
-				dist := EditDistance(qt, term)
+				dist := editDistanceWithin(qt, term, cfg.maxEdits)
 				if dist <= cfg.maxEdits {
 					weight = 0.5 / float64(dist+1)
 				}
@@ -268,6 +268,13 @@ func (idx *Index[T]) Search(query string, opts ...SearchOption) []SearchResult[T
 
 // EditDistance computes Levenshtein edit distance in O(min(m, n)) space.
 func EditDistance(a, b string) int {
+	return editDistanceWithin(a, b, -1)
+}
+
+func editDistanceWithin(a, b string, maxEdits int) int {
+	if isASCII(a) && isASCII(b) {
+		return editDistanceBytes(a, b, maxEdits)
+	}
 	ra := []rune(a)
 	rb := []rune(b)
 	if len(ra) < len(rb) {
@@ -284,16 +291,75 @@ func EditDistance(a, b string) int {
 	}
 	for i := 1; i <= len(ra); i++ {
 		curr[0] = i
+		rowMin := curr[0]
 		for j := 1; j <= len(rb); j++ {
 			cost := 1
 			if ra[i-1] == rb[j-1] {
 				cost = 0
 			}
-			curr[j] = min(curr[j-1]+1, min(prev[j]+1, prev[j-1]+cost))
+			v := min(curr[j-1]+1, min(prev[j]+1, prev[j-1]+cost))
+			curr[j] = v
+			if v < rowMin {
+				rowMin = v
+			}
+		}
+		if maxEdits >= 0 && rowMin > maxEdits {
+			return maxEdits + 1
 		}
 		prev, curr = curr, prev
 	}
 	return prev[len(rb)]
+}
+
+func editDistanceBytes(a, b string, maxEdits int) int {
+	if len(a) < len(b) {
+		a, b = b, a
+	}
+	if len(b) == 0 {
+		return len(a)
+	}
+	var stackPrev [64]int
+	var stackCurr [64]int
+	var prev, curr []int
+	if len(b)+1 <= len(stackPrev) {
+		prev = stackPrev[:len(b)+1]
+		curr = stackCurr[:len(b)+1]
+	} else {
+		prev = make([]int, len(b)+1)
+		curr = make([]int, len(b)+1)
+	}
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		curr[0] = i
+		rowMin := curr[0]
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			v := min(curr[j-1]+1, min(prev[j]+1, prev[j-1]+cost))
+			curr[j] = v
+			if v < rowMin {
+				rowMin = v
+			}
+		}
+		if maxEdits >= 0 && rowMin > maxEdits {
+			return maxEdits + 1
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(b)]
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func (idx *Index[T]) removeLocked(entry *indexedDoc[T]) {
@@ -329,15 +395,28 @@ func (idx *Index[T]) trieInsertLocked(word, docID string) {
 }
 
 func (idx *Index[T]) trieDeleteLocked(word, docID string) {
+	type step struct {
+		parent *trieNode
+		r      rune
+	}
+	var path []step
 	node := idx.root
 	for _, r := range word {
 		next, ok := node.children[r]
 		if !ok {
 			return
 		}
+		path = append(path, step{parent: node, r: r})
 		node = next
 	}
 	delete(node.docIDs, docID)
+	for i := len(path) - 1; i >= 0; i-- {
+		if len(node.docIDs) > 0 || len(node.children) > 0 {
+			break
+		}
+		delete(path[i].parent.children, path[i].r)
+		node = path[i].parent
+	}
 }
 
 func (idx *Index[T]) collectTrieDocsLocked(node *trieNode, seen map[string]struct{}) {

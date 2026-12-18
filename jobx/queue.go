@@ -372,14 +372,16 @@ func (q *Queue) ReplayDLQ(id string) error {
 		return ErrDeadLetterNotFound
 	}
 
-	// Shift remaining DLQ entries to preserve order.
+	// Shift remaining DLQ entries to preserve order and clear vacated slot for GC.
 	for i := foundOffset; i < q.dlqCount-1; i++ {
 		cur := (start + i) % q.dlqCapacity
 		next := (start + i + 1) % q.dlqCapacity
 		q.dlq[cur] = q.dlq[next]
 	}
 	q.dlqCount--
-	q.dlqHead = (start + q.dlqCount) % q.dlqCapacity
+	vacated := (start + q.dlqCount) % q.dlqCapacity
+	q.dlq[vacated] = DeadLetter{}
+	q.dlqHead = vacated
 	q.mu.Unlock()
 
 	target.Attempts = 0

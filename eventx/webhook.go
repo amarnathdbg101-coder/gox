@@ -45,6 +45,9 @@ func verifyWebhookAt(secret, payload []byte, header string, tolerance time.Durat
 	if len(secret) == 0 {
 		return ErrEmptySecret
 	}
+	if len(header) == 0 || len(header) > 512 {
+		return ErrMalformedSignatureHeader
+	}
 	tsStr, sigHex, ok := parseSignatureHeader(header)
 	if !ok {
 		return ErrMalformedSignatureHeader
@@ -89,7 +92,15 @@ func computeWebhookMAC(secret []byte, ts string, payload []byte) []byte {
 }
 
 func parseSignatureHeader(header string) (ts, v1 string, ok bool) {
-	for _, part := range strings.Split(header, ",") {
+	for len(header) > 0 {
+		var part string
+		if idx := strings.IndexByte(header, ','); idx >= 0 {
+			part = header[:idx]
+			header = header[idx+1:]
+		} else {
+			part = header
+			header = ""
+		}
 		part = strings.TrimSpace(part)
 		if strings.HasPrefix(part, "t=") {
 			ts = strings.TrimPrefix(part, "t=")
