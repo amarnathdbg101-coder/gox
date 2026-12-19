@@ -9,6 +9,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -193,6 +195,29 @@ func (c *Client) SendDocument(ctx context.Context, chatID int64, filename string
 // SendPhoto in-memory PNG/JPG bytes (e.g. autox.Screenshot output) ko upload karta hai.
 func (c *Client) SendPhoto(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
 	return c.sendMultipart(ctx, chatID, "sendPhoto", "photo", filename, data, caption)
+}
+
+// SendVideo in-memory video bytes ko upload karta hai.
+func (c *Client) SendVideo(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
+	return c.sendMultipart(ctx, chatID, "sendVideo", "video", filename, data, caption)
+}
+
+// SendVideoFile local file path se video stream karke Telegram par upload karta hai.
+func (c *Client) SendVideoFile(ctx context.Context, chatIDAny any, filePath, thumbPath string, duration, width, height int, caption string) (int64, error) {
+	chatIDNum, chatIDStr := parseChatID(chatIDAny)
+	return c.sendMediaFileMultipart(ctx, chatIDNum, chatIDStr, "sendVideo", "video", filePath, thumbPath, duration, width, height, caption)
+}
+
+// SendDocumentFile local file path se document/PDF stream karke Telegram par upload karta hai.
+func (c *Client) SendDocumentFile(ctx context.Context, chatIDAny any, filePath string, caption string) (int64, error) {
+	chatIDNum, chatIDStr := parseChatID(chatIDAny)
+	return c.sendMediaFileMultipart(ctx, chatIDNum, chatIDStr, "sendDocument", "document", filePath, "", 0, 0, 0, caption)
+}
+
+// SendPhotoFile local file path se photo/image stream karke Telegram par upload karta hai.
+func (c *Client) SendPhotoFile(ctx context.Context, chatIDAny any, filePath string, caption string) (int64, error) {
+	chatIDNum, chatIDStr := parseChatID(chatIDAny)
+	return c.sendMediaFileMultipart(ctx, chatIDNum, chatIDStr, "sendPhoto", "photo", filePath, "", 0, 0, 0, caption)
 }
 
 // SendDocumentID pehle se Telegram par uploaded PDF/file ko uske file_id se instant bhejta hai (0 server bandwidth!).
@@ -422,6 +447,223 @@ func (c *Client) execAndDecodeRetry(req *http.Request, out any) (time.Duration, 
 		}
 	}
 	return 0, nil
+}
+
+func parseChatID(v any) (int64, string) {
+	switch val := v.(type) {
+	case int64:
+		return val, strconv.FormatInt(val, 10)
+	case int:
+		return int64(val), strconv.Itoa(val)
+	case string:
+		val = strings.TrimSpace(val)
+		if id, err := strconv.ParseInt(val, 10, 64); err == nil {
+			return id, val
+		}
+		return 0, val
+	default:
+		return 0, fmt.Sprintf("%v", v)
+	}
+}
+
+func (c *Client) sendMediaMultipart(ctx context.Context, chatID int64, chatIDStr, method, fieldName, filename string, data []byte, thumbData []byte, duration, width, height int, caption string) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if filename == "" {
+		filename = "file"
+	}
+	if c.pacer != nil {
+		if err := c.pacer.Wait(ctx, chatID); err != nil {
+			return 0, err
+		}
+	}
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if chatIDStr != "" {
+		_ = mw.WriteField("chat_id", chatIDStr)
+	} else {
+		_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	}
+
+	if caption != "" {
+		_ = mw.WriteField("caption", caption)
+		_ = mw.WriteField("parse_mode", "HTML")
+	}
+	if duration > 0 {
+		_ = mw.WriteField("duration", strconv.Itoa(duration))
+	}
+	if width > 0 {
+		_ = mw.WriteField("width", strconv.Itoa(width))
+	}
+	if height > 0 {
+		_ = mw.WriteField("height", strconv.Itoa(height))
+	}
+
+	if len(thumbData) > 0 {
+		fwThumb, err := mw.CreateFormFile("thumbnail", "thumb.jpg")
+		if err == nil {
+			_, _ = fwThumb.Write(thumbData)
+		}
+	}
+
+	fw, err := mw.CreateFormFile(fieldName, filename)
+	if err != nil {
+		return 0, fmt.Errorf("tgx: create form file: %w", err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		return 0, fmt.Errorf("tgx: write form file: %w", err)
+	}
+	_ = mw.Close()
+
+	rawBody := body.Bytes()
+	contentType := mw.FormDataContentType()
+	endpoint := fmt.Sprintf("%s/bot%s/%s", c.baseURL, c.token, method)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+		if err != nil {
+			return 0, fmt.Errorf("tgx: build multipart request: %w", c.sanitizeErr(err))
+		}
+		req.Header.Set("Content-Type", contentType)
+
+		var res struct {
+			MessageID int64 `json:"message_id"`
+		}
+		retryAfter, err := c.execAndDecodeRetry(req, &res)
+		if err == nil {
+			return res.MessageID, nil
+		}
+		if retryAfter > 0 && attempt == 0 {
+			timer := time.NewTimer(retryAfter)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0, ctx.Err()
+			case <-timer.C:
+				continue
+			}
+		}
+		return 0, err
+	}
+	return 0, fmt.Errorf("tgx: upload failed")
+}
+
+func (c *Client) sendMediaFileMultipart(ctx context.Context, chatID int64, chatIDStr, method, fieldName, filePath, thumbPath string, duration, width, height int, caption string) (int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if filePath == "" {
+		return 0, fmt.Errorf("tgx: file path cannot be empty")
+	}
+	if _, err := os.Stat(filePath); err != nil {
+		return 0, fmt.Errorf("tgx: open file failed: %w", err)
+	}
+	if c.pacer != nil {
+		if err := c.pacer.Wait(ctx, chatID); err != nil {
+			return 0, err
+		}
+	}
+
+	filename := filepath.Base(filePath)
+	endpoint := fmt.Sprintf("%s/bot%s/%s", c.baseURL, c.token, method)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		contentType := mw.FormDataContentType()
+
+		go func() {
+			var closeErr error
+			defer func() {
+				if closeErr != nil {
+					_ = pw.CloseWithError(closeErr)
+				} else {
+					_ = pw.Close()
+				}
+			}()
+
+			if chatIDStr != "" {
+				closeErr = mw.WriteField("chat_id", chatIDStr)
+			} else {
+				closeErr = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+			}
+			if closeErr == nil && caption != "" {
+				closeErr = mw.WriteField("caption", caption)
+				if closeErr == nil {
+					closeErr = mw.WriteField("parse_mode", "HTML")
+				}
+			}
+			if closeErr == nil && duration > 0 {
+				closeErr = mw.WriteField("duration", strconv.Itoa(duration))
+			}
+			if closeErr == nil && width > 0 {
+				closeErr = mw.WriteField("width", strconv.Itoa(width))
+			}
+			if closeErr == nil && height > 0 {
+				closeErr = mw.WriteField("height", strconv.Itoa(height))
+			}
+
+			if closeErr == nil && thumbPath != "" {
+				if thumb, err := os.Open(thumbPath); err == nil {
+					part, err := mw.CreateFormFile("thumbnail", "thumb.jpg")
+					if err == nil {
+						_, closeErr = io.Copy(part, thumb)
+					} else {
+						closeErr = err
+					}
+					_ = thumb.Close()
+				}
+			}
+
+			if closeErr == nil {
+				file, err := os.Open(filePath)
+				if err != nil {
+					closeErr = fmt.Errorf("tgx: open file failed: %w", err)
+				} else {
+					part, err := mw.CreateFormFile(fieldName, filename)
+					if err == nil {
+						_, closeErr = io.Copy(part, file)
+					} else {
+						closeErr = err
+					}
+					_ = file.Close()
+				}
+			}
+			if closeErr == nil {
+				closeErr = mw.Close()
+			}
+		}()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, pr)
+		if err != nil {
+			_ = pr.CloseWithError(err)
+			return 0, fmt.Errorf("tgx: build multipart request: %w", c.sanitizeErr(err))
+		}
+		req.Header.Set("Content-Type", contentType)
+
+		var res struct {
+			MessageID int64 `json:"message_id"`
+		}
+		retryAfter, err := c.execAndDecodeRetry(req, &res)
+		_ = pr.Close()
+		if err == nil {
+			return res.MessageID, nil
+		}
+		if retryAfter > 0 && attempt == 0 {
+			timer := time.NewTimer(retryAfter)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0, ctx.Err()
+			case <-timer.C:
+				continue
+			}
+		}
+		return 0, err
+	}
+	return 0, fmt.Errorf("tgx: upload failed")
 }
 
 // sanitizeErr network/URL errors me se bot token ko redact karta hai taaki logs me token kabhi leak na ho.

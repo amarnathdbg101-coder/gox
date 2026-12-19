@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,6 +72,60 @@ func TestSendDocumentMultipart(t *testing.T) {
 	client, _ := New("123:ABC", WithBaseURL(srv.URL), WithRatePacer(0, 0))
 	if err := client.SendDocument(context.Background(), 10, "invoice.pdf", []byte("%PDF-1.4"), "Your invoice"); err != nil {
 		t.Fatalf("SendDocument failed: %v", err)
+	}
+}
+
+func TestSendDocumentFileStreamsWithoutLoadingMemory(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "large.bin")
+	file, err := os.Create(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 8 << 20
+	if _, err := file.Seek(size-1, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("\x00")); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var received int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("ParseMultipartForm failed: %v", err)
+		}
+		uploaded, _, err := r.FormFile("document")
+		if err != nil {
+			t.Errorf("FormFile document missing: %v", err)
+		} else {
+			n, copyErr := io.Copy(io.Discard, uploaded)
+			received = n
+			_ = uploaded.Close()
+			if copyErr != nil {
+				t.Errorf("copy uploaded file failed: %v", copyErr)
+			}
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":91}}`))
+	}))
+	defer srv.Close()
+
+	client, err := New("123:ABC", WithBaseURL(srv.URL), WithRatePacer(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgID, err := client.SendDocumentFile(context.Background(), 10, filePath, "Large upload")
+	if err != nil {
+		t.Fatalf("SendDocumentFile failed: %v", err)
+	}
+	if msgID != 91 {
+		t.Fatalf("expected msgID 91, got %d", msgID)
+	}
+	if received != size {
+		t.Fatalf("expected %d streamed bytes, got %d", size, received)
 	}
 }
 
