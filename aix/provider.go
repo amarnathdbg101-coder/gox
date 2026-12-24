@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,8 +27,9 @@ type Usage struct {
 
 // Message represents a single chat turn.
 type Message struct {
-	Role    string `json:"role"` // "user", "assistant", or "system"
-	Content string `json:"content"`
+	Role    string      `json:"role"` // "user", "assistant", or "system"
+	Content string      `json:"content"`
+	Images  []ImagePart `json:"images,omitempty"`
 }
 
 // Request is a provider-agnostic AI generation or streaming request.
@@ -38,14 +41,16 @@ type Request struct {
 	MaxTokens   int
 	Temperature *float64 // Pointer so 0.0 (deterministic) is distinct from unset
 	JSONMode    bool
+	Tools       []Tool // Optional tools/functions available for LLM to invoke
 }
 
 // Response is a normalized AI text response.
 type Response struct {
-	Text     string
-	Provider string
-	Model    string
-	Usage    Usage
+	Text      string
+	Provider  string
+	Model     string
+	Usage     Usage
+	ToolCalls []ToolCall
 }
 
 // ProviderAdapter abstracts any LLM API (Gemini, OpenAI, Claude, Groq, Ollama, etc.).
@@ -92,6 +97,16 @@ func WithTimeout(d time.Duration) RouterOption {
 	}
 }
 
+// WithHTTPClient configures custom http.Client instances for standard and streaming requests.
+func WithHTTPClient(client *http.Client) RouterOption {
+	return func(r *Router) {
+		if client != nil {
+			r.client = client
+			r.streamClient = client
+		}
+	}
+}
+
 // WithGemini registers Google Gemini with one or more API keys.
 func WithGemini(keys []string, model string) RouterOption {
 	return WithAdapter(NewGeminiAdapter("", model), keys)
@@ -132,11 +147,6 @@ func NewRouter(opts ...RouterOption) *Router {
 		network: "tcp",
 		timeout: 35 * time.Second,
 	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(r)
-		}
-	}
 
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
@@ -151,6 +161,12 @@ func NewRouter(opts ...RouterOption) *Router {
 
 	r.client = &http.Client{Timeout: r.timeout, Transport: transport}
 	r.streamClient = &http.Client{Transport: transport}
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(r)
+		}
+	}
 	return r
 }
 
@@ -249,6 +265,16 @@ func normalizeRequest(req Request) (Request, error) {
 	if len(req.Messages) == 0 {
 		return req, ErrEmptyPrompt
 	}
+	hasContent := false
+	for _, m := range req.Messages {
+		if strings.TrimSpace(m.Content) != "" || len(m.Images) > 0 {
+			hasContent = true
+			break
+		}
+	}
+	if !hasContent {
+		return req, ErrEmptyPrompt
+	}
 	return req, nil
 }
 
@@ -263,6 +289,15 @@ func applyKeyCooldown(rot *KeyRotator, key string, status int) {
 			rot.MarkRateLimited(key, 15*time.Second)
 		}
 	}
+}
+
+func parseDataURI(uri string) (mime string, b64Data string) {
+	if idx := strings.Index(uri, ";base64,"); idx >= 0 {
+		mime = strings.TrimPrefix(uri[:idx], "data:")
+		b64Data = uri[idx+8:]
+		return mime, b64Data
+	}
+	return "image/png", ""
 }
 
 // ---------------- Gemini Adapter ----------------
@@ -300,9 +335,43 @@ func (g *geminiAdapter) buildBody(req Request) ([]byte, string, error) {
 		if m.Role == "assistant" || m.Role == "model" {
 			role = "model"
 		}
+
+		parts := make([]map[string]any, 0, len(m.Images)+1)
+		if m.Content != "" || len(m.Images) == 0 {
+			parts = append(parts, map[string]any{"text": m.Content})
+		}
+		for _, img := range m.Images {
+			if len(img.Data) > 0 {
+				mime := img.MIMEType
+				if mime == "" {
+					mime = "image/png"
+				}
+				parts = append(parts, map[string]any{
+					"inlineData": map[string]string{
+						"mimeType": mime,
+						"data":     base64.StdEncoding.EncodeToString(img.Data),
+					},
+				})
+			} else if strings.HasPrefix(img.URL, "data:") {
+				mime, b64 := parseDataURI(img.URL)
+				parts = append(parts, map[string]any{
+					"inlineData": map[string]string{
+						"mimeType": mime,
+						"data":     b64,
+					},
+				})
+			} else if img.URL != "" {
+				parts = append(parts, map[string]any{
+					"fileData": map[string]string{
+						"fileUri": img.URL,
+					},
+				})
+			}
+		}
+
 		contents = append(contents, map[string]any{
 			"role":  role,
-			"parts": []map[string]string{{"text": m.Content}},
+			"parts": parts,
 		})
 	}
 
@@ -312,6 +381,24 @@ func (g *geminiAdapter) buildBody(req Request) ([]byte, string, error) {
 			"parts": []map[string]string{{"text": req.System}},
 		}
 	}
+
+	if len(req.Tools) > 0 {
+		declarations := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			decl := map[string]any{
+				"name":        t.Name,
+				"description": t.Description,
+			}
+			if t.Parameters != nil {
+				decl["parameters"] = t.Parameters
+			}
+			declarations = append(declarations, decl)
+		}
+		payload["tools"] = []map[string]any{
+			{"functionDeclarations": declarations},
+		}
+	}
+
 	genCfg := map[string]any{}
 	if req.MaxTokens > 0 {
 		genCfg["maxOutputTokens"] = req.MaxTokens
@@ -358,8 +445,8 @@ func (g *geminiAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 		return Response{}, resp.StatusCode, &ProviderError{Provider: g.Name(), StatusCode: resp.StatusCode, Message: string(body)}
 	}
 
-	text, usage := extractGeminiResult(body)
-	return Response{Text: text, Provider: g.Name(), Model: model, Usage: usage}, resp.StatusCode, nil
+	text, toolCalls, usage := extractGeminiResult(body)
+	return Response{Text: text, Provider: g.Name(), Model: model, Usage: usage, ToolCalls: toolCalls}, resp.StatusCode, nil
 }
 
 func (g *geminiAdapter) Stream(ctx context.Context, client *http.Client, apiKey string, req Request, onChunk func(string) error) (int, error) {
@@ -396,16 +483,20 @@ func (g *geminiAdapter) Stream(ctx context.Context, client *http.Client, apiKey 
 }
 
 func extractGeminiText(raw []byte) string {
-	txt, _ := extractGeminiResult(raw)
+	txt, _, _ := extractGeminiResult(raw)
 	return txt
 }
 
-func extractGeminiResult(raw []byte) (string, Usage) {
+func extractGeminiResult(raw []byte) (string, []ToolCall, Usage) {
 	var parsed struct {
 		Candidates []struct {
 			Content struct {
 				Parts []struct {
-					Text string `json:"text"`
+					Text         string `json:"text"`
+					FunctionCall *struct {
+						Name string         `json:"name"`
+						Args map[string]any `json:"args"`
+					} `json:"functionCall"`
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
@@ -416,13 +507,23 @@ func extractGeminiResult(raw []byte) (string, Usage) {
 		} `json:"usageMetadata"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed.Candidates) == 0 {
-		return "", Usage{}
+		return "", nil, Usage{}
 	}
 	var b strings.Builder
+	var toolCalls []ToolCall
 	for _, p := range parsed.Candidates[0].Content.Parts {
-		b.WriteString(p.Text)
+		if p.Text != "" {
+			b.WriteString(p.Text)
+		}
+		if p.FunctionCall != nil {
+			argsRaw, _ := json.Marshal(p.FunctionCall.Args)
+			toolCalls = append(toolCalls, ToolCall{
+				Name:      p.FunctionCall.Name,
+				Arguments: string(argsRaw),
+			})
+		}
 	}
-	return b.String(), Usage{
+	return b.String(), toolCalls, Usage{
 		PromptTokens:     parsed.UsageMetadata.PromptTokenCount,
 		CompletionTokens: parsed.UsageMetadata.CandidatesTokenCount,
 		TotalTokens:      parsed.UsageMetadata.TotalTokenCount,
@@ -467,11 +568,37 @@ func (o *openAIAdapter) buildBody(req Request, stream bool) ([]byte, string, err
 		model = req.Model
 	}
 
-	msgs := make([]Message, 0, len(req.Messages)+1)
+	msgs := make([]map[string]any, 0, len(req.Messages)+1)
 	if strings.TrimSpace(req.System) != "" {
-		msgs = append(msgs, Message{Role: "system", Content: req.System})
+		msgs = append(msgs, map[string]any{"role": "system", "content": req.System})
 	}
-	msgs = append(msgs, req.Messages...)
+
+	for _, m := range req.Messages {
+		if len(m.Images) == 0 {
+			msgs = append(msgs, map[string]any{"role": m.Role, "content": m.Content})
+		} else {
+			parts := []map[string]any{
+				{"type": "text", "text": m.Content},
+			}
+			for _, img := range m.Images {
+				url := img.URL
+				if url == "" && len(img.Data) > 0 {
+					mime := img.MIMEType
+					if mime == "" {
+						mime = "image/png"
+					}
+					url = fmt.Sprintf("data:%s;base64,%s", mime, base64.StdEncoding.EncodeToString(img.Data))
+				}
+				parts = append(parts, map[string]any{
+					"type": "image_url",
+					"image_url": map[string]string{
+						"url": url,
+					},
+				})
+			}
+			msgs = append(msgs, map[string]any{"role": m.Role, "content": parts})
+		}
+	}
 
 	payload := map[string]any{
 		"model":    model,
@@ -486,6 +613,20 @@ func (o *openAIAdapter) buildBody(req Request, stream bool) ([]byte, string, err
 	}
 	if req.JSONMode {
 		payload["response_format"] = map[string]string{"type": "json_object"}
+	}
+	if len(req.Tools) > 0 {
+		toolsPayload := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			toolsPayload = append(toolsPayload, map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name":        t.Name,
+					"description": t.Description,
+					"parameters":  t.Parameters,
+				},
+			})
+		}
+		payload["tools"] = toolsPayload
 	}
 
 	raw, err := json.Marshal(payload)
@@ -522,7 +663,14 @@ func (o *openAIAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 	var parsed struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					ID       string `json:"id"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
 		Usage Usage `json:"usage"`
@@ -530,11 +678,21 @@ func (o *openAIAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Response{}, resp.StatusCode, err
 	}
+
 	text := ""
+	var toolCalls []ToolCall
 	if len(parsed.Choices) > 0 {
-		text = parsed.Choices[0].Message.Content
+		msg := parsed.Choices[0].Message
+		text = msg.Content
+		for _, tc := range msg.ToolCalls {
+			toolCalls = append(toolCalls, ToolCall{
+				ID:        tc.ID,
+				Name:      tc.Function.Name,
+				Arguments: tc.Function.Arguments,
+			})
+		}
 	}
-	return Response{Text: text, Provider: o.name, Model: model, Usage: parsed.Usage}, resp.StatusCode, nil
+	return Response{Text: text, Provider: o.name, Model: model, Usage: parsed.Usage, ToolCalls: toolCalls}, resp.StatusCode, nil
 }
 
 func (o *openAIAdapter) Stream(ctx context.Context, client *http.Client, apiKey string, req Request, onChunk func(string) error) (int, error) {
@@ -614,13 +772,43 @@ func (c *claudeAdapter) buildBody(req Request, stream bool) ([]byte, string, err
 		maxTokens = 2048
 	}
 
-	msgs := make([]Message, 0, len(req.Messages))
+	msgs := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		role := "user"
 		if m.Role == "assistant" {
 			role = "assistant"
 		}
-		msgs = append(msgs, Message{Role: role, Content: m.Content})
+
+		if len(m.Images) == 0 {
+			msgs = append(msgs, map[string]any{"role": role, "content": m.Content})
+		} else {
+			blocks := []map[string]any{
+				{"type": "text", "text": m.Content},
+			}
+			for _, img := range m.Images {
+				mime := img.MIMEType
+				if mime == "" {
+					mime = "image/png"
+				}
+				b64Data := ""
+				if len(img.Data) > 0 {
+					b64Data = base64.StdEncoding.EncodeToString(img.Data)
+				} else if strings.HasPrefix(img.URL, "data:") {
+					mime, b64Data = parseDataURI(img.URL)
+				}
+				if b64Data != "" {
+					blocks = append(blocks, map[string]any{
+						"type": "image",
+						"source": map[string]string{
+							"type":       "base64",
+							"media_type": mime,
+							"data":       b64Data,
+						},
+					})
+				}
+			}
+			msgs = append(msgs, map[string]any{"role": role, "content": blocks})
+		}
 	}
 
 	payload := map[string]any{
@@ -634,6 +822,17 @@ func (c *claudeAdapter) buildBody(req Request, stream bool) ([]byte, string, err
 	}
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
+	}
+	if len(req.Tools) > 0 {
+		toolsPayload := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			toolsPayload = append(toolsPayload, map[string]any{
+				"name":        t.Name,
+				"description": t.Description,
+				"input_schema": t.Parameters,
+			})
+		}
+		payload["tools"] = toolsPayload
 	}
 
 	raw, err := json.Marshal(payload)
@@ -670,8 +869,11 @@ func (c *claudeAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 
 	var parsed struct {
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type  string         `json:"type"`
+			Text  string         `json:"text"`
+			ID    string         `json:"id"`
+			Name  string         `json:"name"`
+			Input map[string]any `json:"input"`
 		} `json:"content"`
 		Usage struct {
 			InputTokens  int `json:"input_tokens"`
@@ -682,15 +884,24 @@ func (c *claudeAdapter) Generate(ctx context.Context, client *http.Client, apiKe
 		return Response{}, resp.StatusCode, err
 	}
 	var b strings.Builder
+	var toolCalls []ToolCall
 	for _, block := range parsed.Content {
 		if block.Type == "text" {
 			b.WriteString(block.Text)
+		} else if block.Type == "tool_use" {
+			inputRaw, _ := json.Marshal(block.Input)
+			toolCalls = append(toolCalls, ToolCall{
+				ID:        block.ID,
+				Name:      block.Name,
+				Arguments: string(inputRaw),
+			})
 		}
 	}
 	return Response{
-		Text:     b.String(),
-		Provider: c.Name(),
-		Model:    model,
+		Text:      b.String(),
+		Provider:  c.Name(),
+		Model:     model,
+		ToolCalls: toolCalls,
 		Usage: Usage{
 			PromptTokens:     parsed.Usage.InputTokens,
 			CompletionTokens: parsed.Usage.OutputTokens,
@@ -741,9 +952,19 @@ func (c *claudeAdapter) Stream(ctx context.Context, client *http.Client, apiKey 
 	})
 }
 
+var sseBufferPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64*1024)
+		return &b
+	},
+}
+
 func readSSELines(r io.Reader, onData func([]byte) error) error {
+	bufPtr := sseBufferPool.Get().(*[]byte)
+	defer sseBufferPool.Put(bufPtr)
+
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	scanner.Buffer(*bufPtr, 2*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {

@@ -84,7 +84,7 @@ func (c *mockConn) QueryContext(_ context.Context, query string, _ []driver.Name
 		}
 		return &mockRows{cols: []string{"version"}, data: rows}, nil
 	}
-	return &mockRows{cols: []string{"ok"}}, nil
+	return &mockRows{cols: []string{"ok"}, data: [][]driver.Value{{"ok"}}}, nil
 }
 
 func (t *mockTx) Commit() error {
@@ -155,6 +155,52 @@ func TestConnectFailFastPing(t *testing.T) {
 	db, err := Connect(context.Background(), "dbxmock", "postgres://u:p@localhost:5432/app", WithPingTimeout(50*time.Millisecond))
 	if err == nil || db != nil {
 		t.Fatalf("expected nil db and ping error, got db=%v err=%v", db, err)
+	}
+}
+
+func TestGenericQueryHelpersAndPendingMigrations(t *testing.T) {
+	db, st := openMockDB(t, nil)
+	defer func() { _ = db.Close() }()
+
+	// 1. Exec helper
+	n, err := Exec(context.Background(), db, "UPDATE users SET active = $1", true)
+	if err != nil || n != 1 {
+		t.Fatalf("Exec failed: n=%d err=%v", n, err)
+	}
+
+	// 2. QueryOne helper
+	val, err := QueryOne[string](context.Background(), db, "SELECT name FROM users WHERE id = $1", 1)
+	if err != nil || val != "ok" {
+		t.Fatalf("QueryOne failed: val=%q err=%v", val, err)
+	}
+
+	// 3. QueryAll helper
+	st.mu.Lock()
+	st.appliedMigs = []string{"001.sql", "002.sql"}
+	st.mu.Unlock()
+
+	vals, err := QueryAll[string](context.Background(), db, "SELECT version FROM schema_migrations")
+	if err != nil || len(vals) != 2 || vals[0] != "001.sql" {
+		t.Fatalf("QueryAll failed: vals=%v err=%v", vals, err)
+	}
+
+	// 4. PendingMigrations helper
+	fsys := fstest.MapFS{
+		"migrations/001.sql": {Data: []byte("SELECT 1;")},
+		"migrations/002.sql": {Data: []byte("SELECT 2;")},
+		"migrations/003.sql": {Data: []byte("SELECT 3;")},
+	}
+	pending, err := PendingMigrations(context.Background(), db, fsys, "migrations")
+	if err != nil || len(pending) != 1 || pending[0] != "003.sql" {
+		t.Fatalf("PendingMigrations failed: pending=%v err=%v", pending, err)
+	}
+
+	// 5. IsConnectionError and IsTimeout
+	if !IsConnectionError(errors.New("connection refused")) {
+		t.Error("expected IsConnectionError to return true for connection refused")
+	}
+	if !IsTimeout(context.DeadlineExceeded) {
+		t.Error("expected IsTimeout to return true for DeadlineExceeded")
 	}
 }
 

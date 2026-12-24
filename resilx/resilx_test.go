@@ -60,6 +60,56 @@ func TestCircuitBreakerTransitions(t *testing.T) {
 	}
 }
 
+func TestBreakerResetPolicyBuilderShorthandsAndCleanup(t *testing.T) {
+	cb := NewCircuitBreaker(WithWindowSize(2), WithFailureThreshold(0.5, 2))
+	for i := 0; i < 2; i++ {
+		_, _ = Do(context.Background(), cb, func(context.Context) (int, error) {
+			return 0, errors.New("fail")
+		})
+	}
+	if cb.State() != StateOpen {
+		t.Fatalf("expected breaker to be open, got %s", cb.State())
+	}
+
+	// Reset breaker
+	cb.Reset()
+	if cb.State() != StateClosed {
+		t.Fatalf("expected breaker to be closed after Reset(), got %s", cb.State())
+	}
+
+	// RetrySimple
+	var attempts atomic.Int32
+	val, err := RetrySimple(context.Background(), 3, func(ctx context.Context) (string, error) {
+		if attempts.Add(1) < 2 {
+			return "", errors.New("temporary error")
+		}
+		return "success", nil
+	})
+	if err != nil || val != "success" || attempts.Load() != 2 {
+		t.Fatalf("RetrySimple failed: val=%q err=%v attempts=%d", val, err, attempts.Load())
+	}
+
+	// PolicyBuilder
+	policy := NewPolicy[string]().
+		WithBulkhead(10, 0).
+		WithRateLimiter(100, 10).
+		WithCircuitBreaker(cb).
+		WithRetries(WithMaxAttempts(2))
+
+	res, err := policy.Execute(context.Background(), func(ctx context.Context) (string, error) {
+		return "policy-ok", nil
+	})
+	if err != nil || res != "policy-ok" {
+		t.Fatalf("PolicyBuilder Execute failed: res=%q err=%v", res, err)
+	}
+
+	// KeyedLimiter.Cleanup
+	kl := NewKeyedLimiter(10, 1)
+	kl.Allow("temp-key")
+	time.Sleep(10 * time.Millisecond)
+	kl.Cleanup(5 * time.Millisecond)
+}
+
 func TestTokenBucketAndKeyedLimiter(t *testing.T) {
 	tb := NewTokenBucket(10, 2)
 	if !tb.Allow() || !tb.Allow() {

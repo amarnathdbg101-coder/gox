@@ -43,6 +43,58 @@ func TestJobxPriorityOrder(t *testing.T) {
 	}
 }
 
+func TestEnqueueFuncBatchCancelEvery(t *testing.T) {
+	q := NewQueue(WithWorkers(2))
+	q.Register("task", func(_ context.Context, _ Job) error { return nil })
+
+	// 1. EnqueueFunc
+	funcRan := make(chan struct{})
+	_, err := q.EnqueueFunc(func(ctx context.Context) error {
+		close(funcRan)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EnqueueFunc error = %v", err)
+	}
+
+	// 2. EnqueueBatch
+	ids, err := q.EnqueueBatch(
+		Job{Type: "task"},
+		Job{Type: "task"},
+	)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("EnqueueBatch failed: ids=%v err=%v", ids, err)
+	}
+
+	// 3. Cancel
+	cancelID, _ := q.Enqueue(Job{Type: "task", Delay: 10 * time.Second})
+	if !q.Cancel(cancelID) {
+		t.Fatalf("expected pending job %s to be cancelled", cancelID)
+	}
+	if q.Cancel("non-existent") {
+		t.Fatal("expected cancel of non-existent job to return false")
+	}
+
+	// Start queue to process EnqueueFunc
+	q.Start()
+	defer func() { _ = q.Shutdown(context.Background()) }()
+
+	select {
+	case <-funcRan:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for EnqueueFunc")
+	}
+
+	// 4. Every recurring schedule
+	stopEvery := q.Every(20*time.Millisecond, Job{Type: "task"})
+	time.Sleep(70 * time.Millisecond)
+	stopEvery()
+
+	if q.Stats().Enqueued == 0 {
+		t.Fatal("expected recurring jobs to be enqueued")
+	}
+}
+
 func TestJobxDelayedExecutionAndRetrySuccess(t *testing.T) {
 	q := NewQueue(WithWorkers(2), WithBackoff(15*time.Millisecond, 50*time.Millisecond))
 	q.Start()

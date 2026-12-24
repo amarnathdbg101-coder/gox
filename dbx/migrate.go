@@ -81,6 +81,47 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS, dir string) error {
 	})
 }
 
+// PendingMigrations returns a list of unapplied migration file names without applying them.
+func PendingMigrations(ctx context.Context, db *sql.DB, fsys fs.FS, dir string) ([]string, error) {
+	if fsys == nil {
+		return nil, fmt.Errorf("dbx: migration fs cannot be nil")
+	}
+	if dir == "" {
+		dir = "."
+	}
+
+	entries, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		return nil, fmt.Errorf("dbx: read migrations dir %q: %w", dir, err)
+	}
+
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasSuffix(name, ".sql") && !strings.HasSuffix(name, ".down.sql") {
+			files = append(files, name)
+		}
+	}
+	sort.Strings(files)
+
+	if len(files) == 0 {
+		return nil, nil
+	}
+
+	applied, err := loadAppliedMigrations(ctx, db)
+	if err != nil {
+		applied = make(map[string]bool)
+	}
+
+	var pending []string
+	for _, name := range files {
+		if !applied[name] {
+			pending = append(pending, name)
+		}
+	}
+	return pending, nil
+}
+
 func loadAppliedMigrations(ctx context.Context, q Querier) (map[string]bool, error) {
 	rows, err := q.QueryContext(ctx, "SELECT version FROM schema_migrations")
 	if err != nil {

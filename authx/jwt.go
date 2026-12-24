@@ -2,13 +2,16 @@ package authx
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"hash"
+	"math/big"
 	"strings"
 	"time"
 )
@@ -21,7 +24,44 @@ const (
 	AlgHS384 Algorithm = "HS384"
 	AlgHS512 Algorithm = "HS512"
 	AlgEdDSA Algorithm = "EdDSA"
+	AlgES256 Algorithm = "ES256"
+	AlgES384 Algorithm = "ES384"
+	AlgES512 Algorithm = "ES512"
 )
+
+// StringOrSlice handles both single string ("aud": "api") and string slice ("aud": ["api", "web"]) in JSON.
+type StringOrSlice []string
+
+func (s *StringOrSlice) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || string(data) == "null" {
+		*s = nil
+		return nil
+	}
+	if data[0] == '"' {
+		var str string
+		if err := json.Unmarshal(data, &str); err != nil {
+			return err
+		}
+		*s = []string{str}
+		return nil
+	}
+	var slice []string
+	if err := json.Unmarshal(data, &slice); err != nil {
+		return err
+	}
+	*s = slice
+	return nil
+}
+
+func (s StringOrSlice) MarshalJSON() ([]byte, error) {
+	if len(s) == 0 {
+		return json.Marshal([]string(nil))
+	}
+	if len(s) == 1 {
+		return json.Marshal(s[0])
+	}
+	return json.Marshal([]string(s))
+}
 
 type jwtHeader struct {
 	Alg Algorithm `json:"alg"`
@@ -33,7 +73,7 @@ type jwtHeader struct {
 type Claims struct {
 	Issuer    string         `json:"iss,omitempty"`
 	Subject   string         `json:"sub,omitempty"`
-	Audience  []string       `json:"aud,omitempty"`
+	Audience  StringOrSlice  `json:"aud,omitempty"`
 	ExpiresAt int64          `json:"exp,omitempty"`
 	NotBefore int64          `json:"nbf,omitempty"`
 	IssuedAt  int64          `json:"iat,omitempty"`
@@ -42,9 +82,10 @@ type Claims struct {
 }
 
 type verifyKey struct {
-	alg    Algorithm
-	secret []byte
-	pubKey ed25519.PublicKey
+	alg      Algorithm
+	secret   []byte
+	pubKey   ed25519.PublicKey
+	ecdsaPub *ecdsa.PublicKey
 }
 
 // JWTManager signs and verifies JWTs with strict algorithm pinning, O(1) kid key rotation,
@@ -55,6 +96,7 @@ type JWTManager struct {
 	encodedHeader   string
 	signSecret      []byte
 	signEd25519     ed25519.PrivateKey
+	signECDSA       *ecdsa.PrivateKey
 	primaryVerify   verifyKey
 	verifyKeysByKid map[string]verifyKey
 	issuer          string
@@ -125,6 +167,16 @@ func WithVerifyEdDSAKey(kid string, pub ed25519.PublicKey) JWTOption {
 		cp := make(ed25519.PublicKey, len(pub))
 		copy(cp, pub)
 		m.verifyKeysByKid[kid] = verifyKey{alg: AlgEdDSA, pubKey: cp}
+	}
+}
+
+// WithVerifyECDSAKey registers an additional ECDSA public key by kid for zero-downtime key rotation.
+func WithVerifyECDSAKey(kid string, alg Algorithm, pub *ecdsa.PublicKey) JWTOption {
+	return func(m *JWTManager) {
+		if kid == "" || pub == nil || !isECDSAAlg(alg) {
+			return
+		}
+		m.verifyKeysByKid[kid] = verifyKey{alg: alg, ecdsaPub: pub}
 	}
 }
 
@@ -203,6 +255,40 @@ func NewEdDSAManager(priv ed25519.PrivateKey, pub ed25519.PublicKey, opts ...JWT
 	return m, nil
 }
 
+// NewECDSAManager creates a JWTManager using ES256, ES384, or ES512.
+// priv may be nil if this instance only verifies tokens using pub.
+func NewECDSAManager(alg Algorithm, priv *ecdsa.PrivateKey, pub *ecdsa.PublicKey, opts ...JWTOption) (*JWTManager, error) {
+	if !isECDSAAlg(alg) {
+		return nil, ErrUnsupportedAlgorithm
+	}
+	if priv == nil && pub == nil {
+		return nil, ErrEmptySecret
+	}
+	if pub == nil && priv != nil {
+		pub = &priv.PublicKey
+	}
+
+	m := &JWTManager{
+		alg:             alg,
+		signECDSA:       priv,
+		primaryVerify:   verifyKey{alg: alg, ecdsaPub: pub},
+		verifyKeysByKid: make(map[string]verifyKey),
+		nowFn:           time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	if m.kid != "" {
+		m.verifyKeysByKid[m.kid] = m.primaryVerify
+	}
+	if err := m.precomputeHeader(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 func (m *JWTManager) precomputeHeader() error {
 	raw, err := json.Marshal(jwtHeader{
 		Alg: m.alg,
@@ -223,6 +309,10 @@ func (m *JWTManager) Sign(claims Claims) (string, error) {
 	if m.alg == AlgEdDSA && len(m.signEd25519) == 0 {
 		return "", ErrEmptySecret
 	}
+	if isECDSAAlg(m.alg) && m.signECDSA == nil {
+		return "", ErrEmptySecret
+	}
+
 	now := m.nowFn().Unix()
 	if claims.IssuedAt == 0 {
 		claims.IssuedAt = now
@@ -316,6 +406,50 @@ func (m *JWTManager) Verify(token string) (Claims, error) {
 	return claims, nil
 }
 
+// VerifyBearer extracts and verifies a JWT token from an "Authorization: Bearer <token>" header value.
+func (m *JWTManager) VerifyBearer(headerValue string) (Claims, error) {
+	tok, err := ExtractBearerToken(headerValue)
+	if err != nil {
+		var zero Claims
+		return zero, err
+	}
+	return m.Verify(tok)
+}
+
+// ExtractBearerToken extracts a raw JWT token string from an "Authorization: Bearer <token>" header value.
+func ExtractBearerToken(headerValue string) (string, error) {
+	h := strings.TrimSpace(headerValue)
+	if h == "" {
+		return "", ErrInvalidBearerToken
+	}
+	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
+		tok := strings.TrimSpace(h[7:])
+		if tok != "" {
+			return tok, nil
+		}
+	}
+	return "", ErrInvalidBearerToken
+}
+
+// SignToken signs claims using HS256 algorithm with secret key in a single line.
+func SignToken(secret []byte, claims Claims) (string, error) {
+	mgr, err := NewHMACManager(AlgHS256, secret)
+	if err != nil {
+		return "", err
+	}
+	return mgr.Sign(claims)
+}
+
+// VerifyToken verifies a token string using HS256 algorithm with secret key in a single line.
+func VerifyToken(secret []byte, token string) (Claims, error) {
+	mgr, err := NewHMACManager(AlgHS256, secret)
+	if err != nil {
+		var zero Claims
+		return zero, err
+	}
+	return mgr.Verify(token)
+}
+
 func (m *JWTManager) resolveVerifyKey(kid string) (verifyKey, error) {
 	if kid == "" {
 		return m.primaryVerify, nil
@@ -357,6 +491,8 @@ func (m *JWTManager) signRaw(input []byte) ([]byte, error) {
 		return mac.Sum(nil), nil
 	case AlgEdDSA:
 		return ed25519.Sign(m.signEd25519, input), nil
+	case AlgES256, AlgES384, AlgES512:
+		return signECDSA(m.signECDSA, m.alg, input)
 	default:
 		return nil, ErrUnsupportedAlgorithm
 	}
@@ -371,6 +507,8 @@ func verifySignature(vk verifyKey, input, sig []byte) bool {
 		return hmac.Equal(sig, expected)
 	case AlgEdDSA:
 		return ed25519.Verify(vk.pubKey, input, sig)
+	case AlgES256, AlgES384, AlgES512:
+		return verifyECDSA(vk.ecdsaPub, vk.alg, input, sig)
 	default:
 		return false
 	}
@@ -378,6 +516,70 @@ func verifySignature(vk verifyKey, input, sig []byte) bool {
 
 func isHMACAlg(alg Algorithm) bool {
 	return alg == AlgHS256 || alg == AlgHS384 || alg == AlgHS512
+}
+
+func isECDSAAlg(alg Algorithm) bool {
+	return alg == AlgES256 || alg == AlgES384 || alg == AlgES512
+}
+
+func ecdsaKeySize(alg Algorithm) int {
+	switch alg {
+	case AlgES256:
+		return 32
+	case AlgES384:
+		return 48
+	case AlgES512:
+		return 66
+	default:
+		return 32
+	}
+}
+
+func ecdsaHashFunc(alg Algorithm) func() hash.Hash {
+	switch alg {
+	case AlgES384:
+		return sha512.New384
+	case AlgES512:
+		return sha512.New
+	default:
+		return crypto.SHA256.New
+	}
+}
+
+func signECDSA(priv *ecdsa.PrivateKey, alg Algorithm, input []byte) ([]byte, error) {
+	if priv == nil {
+		return nil, ErrEmptySecret
+	}
+	h := ecdsaHashFunc(alg)()
+	h.Write(input)
+	digest := h.Sum(nil)
+
+	r, s, err := ecdsa.Sign(rand.Reader, priv, digest)
+	if err != nil {
+		return nil, fmt.Errorf("authx: ecdsa sign failed: %w", err)
+	}
+	keySize := ecdsaKeySize(alg)
+	rBytes := r.Bytes()
+	sBytes := s.Bytes()
+
+	out := make([]byte, keySize*2)
+	copy(out[keySize-len(rBytes):keySize], rBytes)
+	copy(out[keySize*2-len(sBytes):], sBytes)
+	return out, nil
+}
+
+func verifyECDSA(pub *ecdsa.PublicKey, alg Algorithm, input, sig []byte) bool {
+	keySize := ecdsaKeySize(alg)
+	if pub == nil || len(sig) != keySize*2 {
+		return false
+	}
+	h := ecdsaHashFunc(alg)()
+	h.Write(input)
+	digest := h.Sum(nil)
+
+	r := new(big.Int).SetBytes(sig[:keySize])
+	s := new(big.Int).SetBytes(sig[keySize:])
+	return ecdsa.Verify(pub, digest, r, s)
 }
 
 func hmacHashFunc(alg Algorithm) func() hash.Hash {

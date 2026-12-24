@@ -4,7 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"sync"
 )
+
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
 
 // RepairJSON cleans common LLM JSON formatting issues:
 // - Strips ```json ... ``` markdown code fences and surrounding prose
@@ -70,8 +77,10 @@ func UnmarshalRepaired[T any](raw string) (T, error) {
 }
 
 func balanceAndCleanJSON(s string) string {
-	var buf bytes.Buffer
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
 	buf.Grow(len(s) + 16)
+	defer jsonBufPool.Put(buf)
 
 	stack := make([]byte, 0, 16)
 	inString := false
@@ -105,6 +114,26 @@ func balanceAndCleanJSON(s string) string {
 		}
 
 		switch c {
+		case '/':
+			if i+1 < len(s) {
+				if s[i+1] == '/' {
+					i += 2
+					for i < len(s) && s[i] != '\n' && s[i] != '\r' {
+						i++
+					}
+					continue
+				} else if s[i+1] == '*' {
+					i += 2
+					for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+						i++
+					}
+					if i+1 < len(s) {
+						i++ // skip '/'
+					}
+					continue
+				}
+			}
+			buf.WriteByte(c)
 		case '"':
 			inString = true
 			buf.WriteByte(c)
@@ -116,7 +145,7 @@ func balanceAndCleanJSON(s string) string {
 			buf.WriteByte(c)
 		case '}', ']':
 			// Remove trailing comma immediately before closing delimiter.
-			trimTrailingComma(&buf)
+			trimTrailingComma(buf)
 			if len(stack) > 0 && stack[len(stack)-1] == c {
 				stack = stack[:len(stack)-1]
 				buf.WriteByte(c)
@@ -137,7 +166,7 @@ func balanceAndCleanJSON(s string) string {
 		}
 		buf.WriteByte('"')
 	}
-	trimTrailingComma(&buf)
+	trimTrailingComma(buf)
 	for i := len(stack) - 1; i >= 0; i-- {
 		buf.WriteByte(stack[i])
 	}

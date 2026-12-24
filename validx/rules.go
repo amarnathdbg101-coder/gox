@@ -3,8 +3,10 @@ package validx
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -94,6 +96,70 @@ func (v *Validator) Err() error {
 	return &ValidationErrors{Fields: v.errs}
 }
 
+// --- Boolean Validation Helpers ---
+
+// IsEmail reports whether s is a valid email address.
+func IsEmail(s string) bool {
+	return isValidEmail(s)
+}
+
+// IsURL reports whether s is a valid http or https URL.
+func IsURL(s string) bool {
+	if s == "" {
+		return false
+	}
+	u, err := url.ParseRequestURI(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// IsUUID reports whether s is a valid 36-character UUID string.
+func IsUUID(s string) bool {
+	return isValidUUID(s)
+}
+
+// IsIP reports whether s is a valid IPv4 or IPv6 address.
+func IsIP(s string) bool {
+	if s == "" {
+		return false
+	}
+	_, err := netip.ParseAddr(s)
+	return err == nil
+}
+
+// IsJSON reports whether s is a valid JSON byte sequence.
+func IsJSON(s string) bool {
+	if s == "" {
+		return false
+	}
+	return json.Valid([]byte(s))
+}
+
+// IsAlpha reports whether s contains only letters (A-Z, a-z).
+func IsAlpha(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsAlphanumeric reports whether s contains only letters and digits.
+func IsAlphanumeric(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
 // --- Zero-Regex Fast Rules ---
 
 // Required check karta hai ki string whitespace ke alawa empty na ho.
@@ -172,8 +238,7 @@ func URL(s string) Rule {
 		if s == "" {
 			return ""
 		}
-		u, err := url.ParseRequestURI(s)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if !IsURL(s) {
 			return "must be a valid http/https URL"
 		}
 		return ""
@@ -188,6 +253,58 @@ func UUID(s string) Rule {
 		}
 		if !isValidUUID(s) {
 			return "must be a valid UUID"
+		}
+		return ""
+	}
+}
+
+// IP validates that s is a valid IPv4 or IPv6 address.
+func IP(s string) Rule {
+	return func() string {
+		if s == "" {
+			return ""
+		}
+		if !IsIP(s) {
+			return "must be a valid IP address"
+		}
+		return ""
+	}
+}
+
+// JSON validates that s is a valid JSON payload.
+func JSON(s string) Rule {
+	return func() string {
+		if s == "" {
+			return ""
+		}
+		if !IsJSON(s) {
+			return "must be valid JSON"
+		}
+		return ""
+	}
+}
+
+// Alpha validates that s contains only letters.
+func Alpha(s string) Rule {
+	return func() string {
+		if s == "" {
+			return ""
+		}
+		if !IsAlpha(s) {
+			return "must contain only letters"
+		}
+		return ""
+	}
+}
+
+// Alphanumeric validates that s contains only letters and numbers.
+func Alphanumeric(s string) Rule {
+	return func() string {
+		if s == "" {
+			return ""
+		}
+		if !IsAlphanumeric(s) {
+			return "must contain only letters and numbers"
 		}
 		return ""
 	}

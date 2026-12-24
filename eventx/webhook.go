@@ -41,6 +41,39 @@ func VerifyWebhook(secret, payload []byte, header string, tolerance time.Duratio
 	return verifyWebhookAt(secret, payload, header, tolerance, time.Now())
 }
 
+// VerifyWebhookMiddleware creates an HTTP middleware that verifies incoming webhooks' HMAC X-Event-Signature
+// and rewinds r.Body so downstream HTTP handlers can read the payload cleanly.
+func VerifyWebhookMiddleware(secret []byte, tolerance time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(secret) == 0 {
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+				return
+			}
+			header := r.Header.Get(SignatureHeader)
+			if header == "" {
+				http.Error(w, "missing webhook signature", http.StatusUnauthorized)
+				return
+			}
+
+			body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+			if err != nil {
+				http.Error(w, "failed to read body", http.StatusBadRequest)
+				return
+			}
+			_ = r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(body))
+
+			if err := VerifyWebhook(secret, body, header, tolerance); err != nil {
+				http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func verifyWebhookAt(secret, payload []byte, header string, tolerance time.Duration, now time.Time) error {
 	if len(secret) == 0 {
 		return ErrEmptySecret

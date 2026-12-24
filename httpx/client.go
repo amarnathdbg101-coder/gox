@@ -14,6 +14,21 @@ import (
 	"time"
 )
 
+// DefaultClient is a shared, production-tuned Client used by package-level shorthands.
+var DefaultClient = NewClient()
+
+// HTTPError represents a non-2xx HTTP error response status.
+type HTTPError struct {
+	Method     string
+	URL        string
+	StatusCode int
+	Message    string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("httpx: %s %s returned status %d: %s", e.Method, e.URL, e.StatusCode, e.Message)
+}
+
 // Client ek hardened, pooled HTTP client wrapper hai jo timeouts, retries,
 // aur response size limits ko safely handle karta hai.
 type Client struct {
@@ -79,7 +94,6 @@ func WithTransport(rt http.RoundTripper) ClientOption {
 }
 
 // WithNetwork DialContext ka network ("tcp", "tcp4", ya "tcp6") set karta hai.
-// .env me HTTP_NETWORK=tcp4 rakhkar IPv6 geo-blocks se bacha ja sakta hai aur baad me bina code badle switch kar sakte hain.
 func WithNetwork(network string) ClientOption {
 	return func(c *Client) {
 		if network != "tcp" && network != "tcp4" && network != "tcp6" {
@@ -145,7 +159,6 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	var lastErr error
 	for i := 0; i < attempts; i++ {
 		if i > 0 {
-			// Retry se pehle request body rewind karein agar GetBody available ho
 			if req.Body != nil && req.GetBody != nil {
 				bodyCopy, err := req.GetBody()
 				if err != nil {
@@ -164,9 +177,13 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		if err != nil {
 			lastErr = fmt.Errorf("httpx: %s %s: %w", req.Method, req.URL.Redacted(), err)
 		} else {
-			lastErr = fmt.Errorf("httpx: %s %s returned status %d", req.Method, req.URL.Redacted(), resp.StatusCode)
+			lastErr = &HTTPError{
+				Method:     req.Method,
+				URL:        req.URL.Redacted(),
+				StatusCode: resp.StatusCode,
+				Message:    fmt.Sprintf("status %d", resp.StatusCode),
+			}
 			retryDelay = parseRetryAfter(resp.Header.Get("Retry-After"))
-			// Connection reuse ke liye body drain karke close karein
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 		}
@@ -193,7 +210,17 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return nil, lastErr
 }
 
-// GetJSON URL par GET request bhejkar response JSON ko type T me decode karta hai (size-limited & leak-free).
+// Get fetches JSON from url using the default hardened client in 1 line.
+func Get[T any](url string) (T, error) {
+	return GetJSON[T](context.Background(), DefaultClient, url)
+}
+
+// Post sends JSON payload to url using the default hardened client in 1 line.
+func Post[Req any, Res any](url string, payload Req) (Res, error) {
+	return PostJSON[Req, Res](context.Background(), DefaultClient, url, payload)
+}
+
+// GetJSON URL par GET request bhejkar response JSON ko type T me decode karta hai.
 func GetJSON[T any](ctx context.Context, c *Client, url string) (T, error) {
 	var zero T
 	if ctx == nil {
@@ -209,6 +236,34 @@ func GetJSON[T any](ctx context.Context, c *Client, url string) (T, error) {
 
 // PostJSON payload ko JSON encode karke POST bhejta hai aur response ko type Res me decode karta hai.
 func PostJSON[Req any, Res any](ctx context.Context, c *Client, url string, payload Req) (Res, error) {
+	return sendJSONWithMethod[Req, Res](ctx, c, http.MethodPost, url, payload)
+}
+
+// PutJSON payload ko JSON encode karke PUT bhejta hai aur response ko type Res me decode karta hai.
+func PutJSON[Req any, Res any](ctx context.Context, c *Client, url string, payload Req) (Res, error) {
+	return sendJSONWithMethod[Req, Res](ctx, c, http.MethodPut, url, payload)
+}
+
+// PatchJSON payload ko JSON encode karke PATCH bhejta hai aur response ko type Res me decode karta hai.
+func PatchJSON[Req any, Res any](ctx context.Context, c *Client, url string, payload Req) (Res, error) {
+	return sendJSONWithMethod[Req, Res](ctx, c, http.MethodPatch, url, payload)
+}
+
+// DeleteJSON DELETE request bhejta hai aur response ko type Res me decode karta hai.
+func DeleteJSON[Res any](ctx context.Context, c *Client, url string) (Res, error) {
+	var zero Res
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	if err != nil {
+		return zero, fmt.Errorf("httpx: build request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	return DoJSON[Res](c, req)
+}
+
+func sendJSONWithMethod[Req any, Res any](ctx context.Context, c *Client, method, url string, payload Req) (Res, error) {
 	var zero Res
 	if ctx == nil {
 		ctx = context.Background()
@@ -218,7 +273,7 @@ func PostJSON[Req any, Res any](ctx context.Context, c *Client, url string, payl
 		return zero, fmt.Errorf("httpx: encode request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return zero, fmt.Errorf("httpx: build request: %w", err)
 	}
@@ -227,12 +282,11 @@ func PostJSON[Req any, Res any](ctx context.Context, c *Client, url string, payl
 	return DoJSON[Res](c, req)
 }
 
-// DoJSON kisi bhi custom *http.Request (e.g. Authorization header, PUT/PATCH) ko execute karke
-// response JSON ko size-limited tareeke se type T me decode karta hai.
+// DoJSON kisi bhi custom *http.Request ko execute karke response JSON ko decode karta hai.
 func DoJSON[T any](c *Client, req *http.Request) (T, error) {
 	var zero T
 	if c == nil {
-		c = NewClient()
+		c = DefaultClient
 	}
 
 	resp, err := c.Do(req)
@@ -245,13 +299,21 @@ func DoJSON[T any](c *Client, req *http.Request) (T, error) {
 	}()
 
 	limited := io.LimitReader(resp.Body, c.maxBodyBytes)
+	if resp.StatusCode == http.StatusNoContent {
+		return zero, nil
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(limited, 2048))
 		msg := bytes.TrimSpace(errBody)
 		if len(msg) == 0 {
 			msg = []byte("(empty body)")
 		}
-		return zero, fmt.Errorf("httpx: %s %s returned status %d: %s", req.Method, req.URL.Redacted(), resp.StatusCode, msg)
+		return zero, &HTTPError{
+			Method:     req.Method,
+			URL:        req.URL.Redacted(),
+			StatusCode: resp.StatusCode,
+			Message:    string(msg),
+		}
 	}
 
 	var out T

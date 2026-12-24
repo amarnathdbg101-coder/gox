@@ -1,7 +1,9 @@
 package authx
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -76,6 +78,88 @@ func TestJWTEdDSASignVerifyAndKeyRotation(t *testing.T) {
 	claims, err := rotatedVerifier.Verify(oldToken)
 	if err != nil || claims.Subject != "u1" {
 		t.Fatalf("rotatedVerifier.Verify(oldToken) = %+v, err=%v", claims, err)
+	}
+}
+
+func TestJWTECDSASignVerifyAndKeyRotation(t *testing.T) {
+	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey(P256) = %v", err)
+	}
+
+	mgr, err := NewECDSAManager(AlgES256, privKey, &privKey.PublicKey, WithKeyID("es256-v1"))
+	if err != nil {
+		t.Fatalf("NewECDSAManager = %v", err)
+	}
+
+	token, err := mgr.Sign(Claims{
+		Subject:   "ecdsa-user",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("mgr.Sign() = %v", err)
+	}
+
+	claims, err := mgr.Verify(token)
+	if err != nil || claims.Subject != "ecdsa-user" {
+		t.Fatalf("mgr.Verify() = %+v, err=%v", claims, err)
+	}
+}
+
+func TestJWTAudienceStringOrArrayParsing(t *testing.T) {
+	secret := []byte("secret-key-123")
+	mgr, _ := NewHMACManager(AlgHS256, secret, WithAudience("my-api"))
+
+	// Token with single string audience: {"aud": "my-api"}
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payloadSingle := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"u1","aud":"my-api"}`))
+	sigInputSingle := hdr + "." + payloadSingle
+	sigSingle, _ := mgr.signRaw([]byte(sigInputSingle))
+	tokSingle := sigInputSingle + "." + base64.RawURLEncoding.EncodeToString(sigSingle)
+
+	claimsSingle, err := mgr.Verify(tokSingle)
+	if err != nil || len(claimsSingle.Audience) != 1 || claimsSingle.Audience[0] != "my-api" {
+		t.Fatalf("failed to parse single string audience: claims=%+v err=%v", claimsSingle, err)
+	}
+
+	// Token with array audience: {"aud": ["my-api", "web"]}
+	payloadArray := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"u1","aud":["my-api","web"]}`))
+	sigInputArray := hdr + "." + payloadArray
+	sigArray, _ := mgr.signRaw([]byte(sigInputArray))
+	tokArray := sigInputArray + "." + base64.RawURLEncoding.EncodeToString(sigArray)
+
+	claimsArray, err := mgr.Verify(tokArray)
+	if err != nil || len(claimsArray.Audience) != 2 || claimsArray.Audience[0] != "my-api" {
+		t.Fatalf("failed to parse array audience: claims=%+v err=%v", claimsArray, err)
+	}
+}
+
+func TestBearerTokenAndShorthands(t *testing.T) {
+	secret := []byte("super-secret")
+	tok, err := SignToken(secret, Claims{Subject: "bearer-user", ExpiresAt: time.Now().Add(time.Minute).Unix()})
+	if err != nil {
+		t.Fatalf("SignToken failed: %v", err)
+	}
+
+	claims, err := VerifyToken(secret, tok)
+	if err != nil || claims.Subject != "bearer-user" {
+		t.Fatalf("VerifyToken failed: claims=%+v err=%v", claims, err)
+	}
+
+	bearerHeader := "Bearer " + tok
+	extracted, err := ExtractBearerToken(bearerHeader)
+	if err != nil || extracted != tok {
+		t.Fatalf("ExtractBearerToken failed: got=%q err=%v", extracted, err)
+	}
+
+	mgr, _ := NewHMACManager(AlgHS256, secret)
+	bearerClaims, err := mgr.VerifyBearer(bearerHeader)
+	if err != nil || bearerClaims.Subject != "bearer-user" {
+		t.Fatalf("VerifyBearer failed: claims=%+v err=%v", bearerClaims, err)
+	}
+
+	if _, err := ExtractBearerToken("InvalidHeader"); err != ErrInvalidBearerToken {
+		t.Fatalf("expected ErrInvalidBearerToken for invalid header, got %v", err)
 	}
 }
 
@@ -182,7 +266,7 @@ func TestRevocationStoreConcurrencyAndExpiry(t *testing.T) {
 }
 
 func TestPasswordHashVerifyAndRehash(t *testing.T) {
-	hash, err := HashPassword("CorrectHorseBatteryStaple!", WithPasswordIterations(10000))
+	hash, err := HashPassword("CorrectHorseBatteryStaple!", WithPasswordIterations(10000), WithPasswordSaltBytes(32), WithPasswordHashBytes(64))
 	if err != nil {
 		t.Fatalf("HashPassword() error = %v", err)
 	}

@@ -17,15 +17,16 @@ type realIPConfig struct {
 type RealIPOption func(*realIPConfig)
 
 // WithTrustedProxies trusted proxy IPs ya CIDRs (e.g. "10.0.0.0/8", "127.0.0.1/32") set karta hai.
-// Security rule: Sirf jab request trusted proxy se aaye tabhi X-Forwarded-For / X-Real-IP headers maane jayenge.
+// Forwarding headers are trusted only from these peers; proxies should append the observed client IP to X-Forwarded-For.
 func WithTrustedProxies(cidrs ...string) RealIPOption {
 	return func(c *realIPConfig) {
 		for _, raw := range cidrs {
 			if p, err := netip.ParsePrefix(raw); err == nil {
-				c.trustedProxies = append(c.trustedProxies, p)
+				c.trustedProxies = append(c.trustedProxies, p.Masked())
 				continue
 			}
 			if addr, err := netip.ParseAddr(raw); err == nil {
+				addr = addr.Unmap()
 				c.trustedProxies = append(c.trustedProxies, netip.PrefixFrom(addr, addr.BitLen()))
 			}
 		}
@@ -65,14 +66,19 @@ func RealIP(opts ...RealIPOption) Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			clientIP := extractRemoteIP(r.RemoteAddr)
 
-			if len(cfg.trustedProxies) > 0 && isTrustedProxy(clientIP, cfg.trustedProxies) {
+			remoteIP, err := netip.ParseAddr(clientIP)
+			if err == nil && len(cfg.trustedProxies) > 0 && isTrustedAddr(remoteIP.Unmap(), cfg.trustedProxies) {
 				for _, h := range cfg.headers {
 					if val := r.Header.Get(h); val != "" {
-						// X-Forwarded-For me pehla valid IP client hota hai
-						first, _, _ := strings.Cut(val, ",")
-						candidate := strings.TrimSpace(first)
-						if addr, err := netip.ParseAddr(candidate); err == nil {
-							clientIP = addr.String()
+						if strings.EqualFold(h, "X-Forwarded-For") {
+							if resolved, ok := resolveForwardedFor(val, remoteIP.Unmap(), cfg.trustedProxies); ok {
+								clientIP = resolved
+								break
+							}
+							continue
+						}
+						if addr, err := netip.ParseAddr(strings.TrimSpace(val)); err == nil {
+							clientIP = addr.Unmap().String()
 							break
 						}
 					}
@@ -98,10 +104,40 @@ func isTrustedProxy(ipStr string, prefixes []netip.Prefix) bool {
 	if err != nil {
 		return false
 	}
+	return isTrustedAddr(addr.Unmap(), prefixes)
+}
+
+func isTrustedAddr(addr netip.Addr, prefixes []netip.Prefix) bool {
 	for _, p := range prefixes {
 		if p.Contains(addr) {
 			return true
 		}
 	}
 	return false
+}
+
+func resolveForwardedFor(value string, remoteIP netip.Addr, trustedProxies []netip.Prefix) (string, bool) {
+	clientIP := remoteIP
+	// Walk from the nearest proxy so untrusted prefixes cannot override a proxy-appended client address.
+	for {
+		separator := strings.LastIndex(value, ",")
+		hop := value
+		if separator >= 0 {
+			hop = value[separator+1:]
+			value = value[:separator]
+		}
+
+		addr, err := netip.ParseAddr(strings.TrimSpace(hop))
+		if err != nil {
+			return "", false
+		}
+		clientIP = addr.Unmap()
+		if !isTrustedAddr(clientIP, trustedProxies) {
+			return clientIP.String(), true
+		}
+		if separator < 0 {
+			break
+		}
+	}
+	return clientIP.String(), true
 }

@@ -1,6 +1,7 @@
 package eventx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -50,6 +51,83 @@ func TestBusExactWildcardUnsubscribeAndPanic(t *testing.T) {
 	_ = bus.Publish(context.Background(), "order.created", nil)
 	if exactCount.Load() != 1 || wildCount.Load() != 2 || allCount.Load() != 2 {
 		t.Fatalf("after unsubscribe counts = %d/%d/%d, want 1/2/2", exactCount.Load(), wildCount.Load(), allCount.Load())
+	}
+}
+
+func TestOnceSubscribeMultiPublishBatch(t *testing.T) {
+	bus := NewBus()
+	defer func() { _ = bus.Close(context.Background()) }()
+
+	var onceCount atomic.Int32
+	_, err := bus.Once("user.created", func(_ context.Context, _ Event) error {
+		onceCount.Add(1)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Once failed: %v", err)
+	}
+
+	var multiCount atomic.Int32
+	_, err = bus.SubscribeMulti([]string{"user.created", "user.updated"}, func(_ context.Context, _ Event) error {
+		multiCount.Add(1)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("SubscribeMulti failed: %v", err)
+	}
+
+	// PublishBatch
+	err = bus.PublishBatch(context.Background(),
+		Event{Topic: "user.created", Payload: 1},
+		Event{Topic: "user.created", Payload: 2},
+		Event{Topic: "user.updated", Payload: 3},
+	)
+	if err != nil {
+		t.Fatalf("PublishBatch failed: %v", err)
+	}
+
+	// onceCount should be 1 (unsubscribed after first event)
+	if onceCount.Load() != 1 {
+		t.Fatalf("expected Once count 1, got %d", onceCount.Load())
+	}
+	// multiCount should be 3 (2 for created, 1 for updated)
+	if multiCount.Load() != 3 {
+		t.Fatalf("expected SubscribeMulti count 3, got %d", multiCount.Load())
+	}
+}
+
+func TestVerifyWebhookMiddleware(t *testing.T) {
+	secret := []byte("my-webhook-secret")
+	payload := []byte(`{"status":"ok"}`)
+	sig, _ := SignWebhook(secret, payload, time.Now())
+
+	handlerRan := false
+	h := VerifyWebhookMiddleware(secret, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) == string(payload) {
+			handlerRan = true
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+
+	// Valid webhook
+	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(payload))
+	req.Header.Set(SignatureHeader, sig)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || !handlerRan {
+		t.Fatalf("expected valid webhook to succeed, got status %d ran=%v", rec.Code, handlerRan)
+	}
+
+	// Invalid signature -> 401
+	badReq := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(payload))
+	badReq.Header.Set(SignatureHeader, "t=123,v1=bad")
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad signature, got %d", badRec.Code)
 	}
 }
 

@@ -14,6 +14,7 @@ type corsConfig struct {
 	allowedHeaders   string
 	exposedHeaders   string
 	allowCredentials bool
+	strictPreflight  bool
 	maxAgeSeconds    string
 }
 
@@ -78,6 +79,14 @@ func WithCORSMaxAge(d time.Duration) CORSOption {
 	}
 }
 
+// WithStrictPreflight rejects preflight requests that ask for an unlisted method or header.
+// Disabled by default to preserve permissive preflight behavior.
+func WithStrictPreflight(enabled bool) CORSOption {
+	return func(c *corsConfig) {
+		c.strictPreflight = enabled
+	}
+}
+
 // CORS preflight (OPTIONS) aur cross-origin headers ko safely handle karta hai.
 func CORS(opts ...CORSOption) Middleware {
 	cfg := corsConfig{
@@ -134,6 +143,11 @@ func CORS(opts ...CORSOption) Middleware {
 				return
 			}
 
+			if r.Method == http.MethodOptions && cfg.strictPreflight && !validPreflight(cfg, r) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+
 			if allowAll && !cfg.allowCredentials && cfg.allowOriginFunc == nil {
 				w.Header().Set("Access-Control-Allow-Origin", "*")
 			} else {
@@ -163,4 +177,56 @@ func CORS(opts ...CORSOption) Middleware {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func validPreflight(cfg corsConfig, r *http.Request) bool {
+	requestedMethod := strings.TrimSpace(r.Header.Get("Access-Control-Request-Method"))
+	if requestedMethod == "" || !containsMethod(cfg.allowedMethods, requestedMethod) {
+		return false
+	}
+
+	requestedHeaders := r.Header.Get("Access-Control-Request-Headers")
+	for requestedHeaders != "" {
+		requestedHeader, rest, found := strings.Cut(requestedHeaders, ",")
+		if found {
+			requestedHeaders = rest
+		} else {
+			requestedHeaders = ""
+		}
+		requestedHeader = strings.TrimSpace(requestedHeader)
+		if requestedHeader != "" && !containsHeaderValue(cfg.allowedHeaders, requestedHeader) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsMethod(values, target string) bool {
+	for values != "" {
+		value, rest, found := strings.Cut(values, ",")
+		if found {
+			values = rest
+		} else {
+			values = ""
+		}
+		if strings.TrimSpace(value) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func containsHeaderValue(values, target string) bool {
+	for values != "" {
+		value, rest, found := strings.Cut(values, ",")
+		if found {
+			values = rest
+		} else {
+			values = ""
+		}
+		if strings.EqualFold(strings.TrimSpace(value), target) {
+			return true
+		}
+	}
+	return false
 }

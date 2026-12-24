@@ -3,6 +3,7 @@ package httpx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +91,64 @@ func TestDecodeJSONSecurity(t *testing.T) {
 	reqBig := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"`+strings.Repeat("x", 200)+`"}`))
 	if _, err := DecodeJSON[payload](httptest.NewRecorder(), reqBig, 32); err == nil {
 		t.Fatal("expected oversized body to fail")
+	}
+}
+
+func TestHTTPErrorAndRestHelpers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			WriteJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+		case http.MethodPatch:
+			WriteJSON(w, http.StatusOK, map[string]string{"status": "patched"})
+		case http.MethodDelete:
+			WriteJSON(w, http.StatusNoContent, nil)
+		case http.MethodGet:
+			WriteError(w, http.StatusNotFound, "user not found")
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient()
+
+	// 1. PutJSON
+	resPut, err := PutJSON[map[string]string, map[string]string](context.Background(), c, srv.URL, map[string]string{"a": "b"})
+	if err != nil || resPut["status"] != "updated" {
+		t.Fatalf("PutJSON failed: %+v err=%v", resPut, err)
+	}
+
+	// 2. PatchJSON
+	resPatch, err := PatchJSON[map[string]string, map[string]string](context.Background(), c, srv.URL, map[string]string{"a": "b"})
+	if err != nil || resPatch["status"] != "patched" {
+		t.Fatalf("PatchJSON failed: %+v err=%v", resPatch, err)
+	}
+
+	// 3. DeleteJSON
+	_, err = DeleteJSON[map[string]string](context.Background(), c, srv.URL)
+	if err != nil {
+		t.Fatalf("DeleteJSON failed: %v", err)
+	}
+
+	// 4. HTTPError status inspection via errors.As
+	_, err = GetJSON[map[string]string](context.Background(), c, srv.URL)
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound || !strings.Contains(httpErr.Message, "user not found") {
+		t.Fatalf("expected HTTPError with 404 status, got err=%v", err)
+	}
+}
+
+func TestSecurityHeadersMiddleware(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /test", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	h := Chain(mux, SecurityHeaders())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/test", nil))
+
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("SecurityHeaders missing or invalid: %+v", rec.Header())
 	}
 }
 
@@ -212,7 +271,6 @@ func TestAuditRequestIDAndRetryAfter(t *testing.T) {
 	// WithNetwork("tcp4") smoke check against local IPv4 test server
 	c4 := NewClient(WithNetwork("tcp4"))
 	res4, err := GetJSON[map[string]bool](context.Background(), c4, srv.URL)
-	// srv doesn't have Authorization header here, so expect status 401 error (meaning TCP4 connected!)
 	if err == nil && res4["ok"] {
 		t.Log("unexpected 200")
 	} else if !strings.Contains(err.Error(), "401") {

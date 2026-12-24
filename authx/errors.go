@@ -31,4 +31,6 @@ var (
 	ErrPasswordMismatch = errors.New("authx: password mismatch")
 	// ErrInvalidLength indicates an invalid length parameter (e.g. OTP digits or token byte count).
 	ErrInvalidLength = errors.New("authx: invalid length")
+	// ErrInvalidBearerToken indicates a missing or malformed Authorization header.
+	ErrInvalidBearerToken = errors.New("authx: invalid or missing bearer token")
 )

@@ -4,12 +4,14 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
 
 type compressConfig struct {
-	level int
+	level  int
+	filter func(*http.Request, string) bool
 }
 
 // CompressOption Compress middleware ko customize karta hai.
@@ -21,6 +23,15 @@ func WithCompressionLevel(level int) CompressOption {
 		if level >= gzip.HuffmanOnly && level <= gzip.BestCompression {
 			c.level = level
 		}
+	}
+}
+
+// WithCompressionFilter optionally decides whether a response should be compressed.
+// The filter receives the request and response Content-Type; returning false skips gzip.
+// Built-in safety checks for HEAD, 204/304, pre-encoded, and already-compressed responses still apply.
+func WithCompressionFilter(filter func(*http.Request, string) bool) CompressOption {
+	return func(c *compressConfig) {
+		c.filter = filter
 	}
 }
 
@@ -43,17 +54,22 @@ func Compress(opts ...CompressOption) Middleware {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodHead ||
-				!strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") ||
-				strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 				next.ServeHTTP(w, r)
 				return
 			}
 
 			w.Header().Add("Vary", "Accept-Encoding")
+			if r.Method == http.MethodHead || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			gw := &gzipResponseWriter{
 				ResponseWriter: w,
 				pool:           pool,
+				request:        r,
+				filter:         cfg.filter,
 			}
 			defer gw.close()
 
@@ -65,6 +81,8 @@ func Compress(opts ...CompressOption) Middleware {
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	pool        *sync.Pool
+	request     *http.Request
+	filter      func(*http.Request, string) bool
 	gz          *gzip.Writer
 	wroteHeader bool
 	skipGzip    bool
@@ -78,7 +96,8 @@ func (g *gzipResponseWriter) WriteHeader(code int) {
 
 	if code == http.StatusNoContent || code == http.StatusNotModified ||
 		g.Header().Get("Content-Encoding") != "" ||
-		isAlreadyCompressed(g.Header().Get("Content-Type")) {
+		isAlreadyCompressed(g.Header().Get("Content-Type")) ||
+		(g.filter != nil && !g.filter(g.request, g.Header().Get("Content-Type"))) {
 		g.skipGzip = true
 		g.ResponseWriter.WriteHeader(code)
 		return
@@ -126,6 +145,63 @@ func (g *gzipResponseWriter) close() {
 		g.pool.Put(g.gz)
 		g.gz = nil
 	}
+}
+
+func acceptsGzip(header string) bool {
+	gzipQuality := -1.0
+	wildcardQuality := -1.0
+
+	for header != "" {
+		item, rest, found := strings.Cut(header, ",")
+		if found {
+			header = rest
+		} else {
+			header = ""
+		}
+
+		coding, parameters, hasParameters := strings.Cut(item, ";")
+		coding = strings.TrimSpace(coding)
+		if coding == "" {
+			continue
+		}
+
+		quality := 1.0
+		for hasParameters {
+			parameter, rest, found := strings.Cut(parameters, ";")
+			parameters = rest
+			hasParameters = found
+
+			parameter = strings.TrimSpace(parameter)
+			key, value, ok := strings.Cut(parameter, "=")
+			if !ok {
+				if strings.EqualFold(parameter, "q") {
+					quality = 0
+				}
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(key), "q") {
+				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil || !(parsed >= 0 && parsed <= 1) {
+				quality = 0
+			} else {
+				quality = parsed
+			}
+		}
+
+		switch {
+		case strings.EqualFold(coding, "gzip"):
+			gzipQuality = quality
+		case coding == "*":
+			wildcardQuality = quality
+		}
+	}
+
+	if gzipQuality >= 0 {
+		return gzipQuality > 0
+	}
+	return wildcardQuality > 0
 }
 
 func isAlreadyCompressed(contentType string) bool {

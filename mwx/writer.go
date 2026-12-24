@@ -4,7 +4,14 @@ import (
 	"bufio"
 	"net"
 	"net/http"
+	"sync"
 )
+
+var recorderPool = sync.Pool{
+	New: func() any {
+		return &responseRecorder{}
+	},
+}
 
 // responseRecorder http.ResponseWriter ko wrap karke status code aur written bytes track karta hai.
 // Yeh Unwrap(), Flush(), aur Hijack() support karta hai taaki SSE, streaming, aur WebSockets na tootein.
@@ -16,9 +23,18 @@ type responseRecorder struct {
 }
 
 func newResponseRecorder(w http.ResponseWriter) *responseRecorder {
-	return &responseRecorder{
-		ResponseWriter: w,
-		status:         http.StatusOK,
+	rec := recorderPool.Get().(*responseRecorder)
+	rec.ResponseWriter = w
+	rec.status = http.StatusOK
+	rec.bytes = 0
+	rec.wroteHeader = false
+	return rec
+}
+
+func releaseResponseRecorder(rec *responseRecorder) {
+	if rec != nil {
+		rec.ResponseWriter = nil
+		recorderPool.Put(rec)
 	}
 }
 

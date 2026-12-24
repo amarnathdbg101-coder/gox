@@ -94,6 +94,26 @@ func (r Request) WithImageData(mimeType string, data []byte) Request {
 	return r
 }
 
+// WithMessages appends multiple messages to Request.
+func (r Request) WithMessages(msgs ...Message) Request {
+	if len(r.Prompt) > 0 && len(r.Messages) == 0 {
+		r.Messages = append(r.Messages, Message{Role: "user", Content: r.Prompt})
+		r.Prompt = ""
+	}
+	r.Messages = append(r.Messages, msgs...)
+	return r
+}
+
+// WithUser appends a user message turn to Request.
+func (r Request) WithUser(content string) Request {
+	return r.WithMessages(Message{Role: "user", Content: content})
+}
+
+// WithAssistant appends an assistant message turn to Request.
+func (r Request) WithAssistant(content string) Request {
+	return r.WithMessages(Message{Role: "assistant", Content: content})
+}
+
 // GenerateText generates a text response for prompt in a single line.
 func (r *Router) GenerateText(ctx context.Context, prompt string) (string, error) {
 	resp, err := r.Generate(ctx, NewRequest(prompt))
@@ -103,10 +123,27 @@ func (r *Router) GenerateText(ctx context.Context, prompt string) (string, error
 	return resp.Text, nil
 }
 
-// GenerateJSON generates a structured JSON response and unmarshals it directly into T.
-func (r *Router) GenerateJSON[T any](ctx context.Context, req Request) (T, error) {
+// StreamText streams text chunks for prompt into onChunk in a single line.
+func (r *Router) StreamText(ctx context.Context, prompt string, onChunk func(string) error) error {
+	return r.Stream(ctx, NewRequest(prompt), onChunk)
+}
+
+// StreamText streams text chunks using router for prompt into onChunk in a single line.
+func StreamText(ctx context.Context, router *Router, prompt string, onChunk func(string) error) error {
+	if router == nil {
+		return ErrNoProviders
+	}
+	return router.StreamText(ctx, prompt, onChunk)
+}
+
+// GenerateJSON generates a structured JSON response and unmarshals it directly into T using the given Router.
+func GenerateJSON[T any](ctx context.Context, router *Router, req Request) (T, error) {
+	if router == nil {
+		var zero T
+		return zero, ErrNoProviders
+	}
 	req.JSONMode = true
-	resp, err := r.Generate(ctx, req)
+	resp, err := router.Generate(ctx, req)
 	if err != nil {
 		var zero T
 		return zero, err
@@ -120,15 +157,6 @@ func GenerateText(ctx context.Context, router *Router, prompt string) (string, e
 		return "", ErrNoProviders
 	}
 	return router.GenerateText(ctx, prompt)
-}
-
-// GenerateJSON generates a structured JSON response and unmarshals it directly into T.
-func GenerateJSON[T any](ctx context.Context, router *Router, req Request) (T, error) {
-	if router == nil {
-		var zero T
-		return zero, ErrNoProviders
-	}
-	return router.GenerateJSON[T](ctx, req)
 }
 
 // NewRouterFromEnv creates a Router automatically configured with providers found in environment variables.

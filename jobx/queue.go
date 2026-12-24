@@ -192,6 +192,14 @@ func NewQueue(opts ...Option) *Queue {
 		stopCtx:       stopCtx,
 		stopFunc:      stopFunc,
 	}
+
+	q.handlers["__inline_func__"] = func(ctx context.Context, job Job) error {
+		if fn, ok := job.Payload.(func(context.Context) error); ok && fn != nil {
+			return fn(ctx)
+		}
+		return nil
+	}
+
 	for _, opt := range opts {
 		if opt != nil {
 			opt(q)
@@ -240,6 +248,17 @@ func (q *Queue) Start() {
 			}
 		}()
 	}
+}
+
+// EnqueueFunc enqueues an inline closure function for background execution.
+func (q *Queue) EnqueueFunc(fn func(ctx context.Context) error) (string, error) {
+	if fn == nil {
+		return "", ErrInvalidJob
+	}
+	return q.Enqueue(Job{
+		Type:    "__inline_func__",
+		Payload: fn,
+	})
 }
 
 // Enqueue submits a job for execution.
@@ -305,6 +324,134 @@ func (q *Queue) Enqueue(job Job) (string, error) {
 	q.enqueued.Add(1)
 	q.signal()
 	return jobCopy.ID, nil
+}
+
+// EnqueueBatch submits multiple jobs atomically in a single lock acquisition.
+func (q *Queue) EnqueueBatch(jobs ...Job) ([]string, error) {
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.closed {
+		return nil, ErrQueueClosed
+	}
+	if len(q.ready)+len(q.delayed)+len(jobs) > q.capacity {
+		return nil, ErrQueueFull
+	}
+
+	ids := make([]string, 0, len(jobs))
+	now := time.Now()
+
+	for i := range jobs {
+		job := jobs[i]
+		if job.Type == "" {
+			return nil, ErrInvalidJob
+		}
+		if _, ok := q.handlers[job.Type]; !ok {
+			return nil, ErrUnknownJobType
+		}
+
+		if job.IdempotencyKey != "" {
+			q.pruneExpiredIdempotency(now)
+			if exp, exists := q.idem[job.IdempotencyKey]; exists && exp.After(now) {
+				return nil, ErrDuplicateJob
+			}
+			ttl := job.IdempotencyTTL
+			if ttl <= 0 {
+				ttl = 10 * time.Minute
+			}
+			q.idem[job.IdempotencyKey] = now.Add(ttl)
+		}
+
+		q.seq++
+		if job.ID == "" {
+			job.ID = fmt.Sprintf("job-%d-%d", now.UnixNano(), q.seq)
+		}
+		if job.MaxRetries == 0 {
+			job.MaxRetries = q.defaultMaxRet
+		} else if job.MaxRetries < 0 {
+			job.MaxRetries = 0
+		}
+		if job.Timeout <= 0 {
+			job.Timeout = q.defaultTimout
+		}
+
+		jobCopy := job
+		item := &scheduledItem{
+			job:      &jobCopy,
+			priority: jobCopy.Priority,
+			seq:      q.seq,
+		}
+
+		if jobCopy.Delay > 0 {
+			item.runAt = now.Add(jobCopy.Delay)
+			heap.Push(&q.delayed, item)
+		} else {
+			item.runAt = now
+			heap.Push(&q.ready, item)
+		}
+
+		ids = append(ids, jobCopy.ID)
+		q.enqueued.Add(1)
+	}
+
+	q.signal()
+	return ids, nil
+}
+
+// Cancel removes a pending job from the ready or delayed queue by its ID.
+// Returns true if the job was found and removed before execution.
+func (q *Queue) Cancel(jobID string) bool {
+	if jobID == "" {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	for i, item := range q.ready {
+		if item.job.ID == jobID {
+			heap.Remove(&q.ready, i)
+			return true
+		}
+	}
+	for i, item := range q.delayed {
+		if item.job.ID == jobID {
+			heap.Remove(&q.delayed, i)
+			return true
+		}
+	}
+	return false
+}
+
+// Every schedules a job to repeat every interval.
+// Returns a cancel function to stop the recurring schedule.
+func (q *Queue) Every(interval time.Duration, job Job) func() {
+	if interval <= 0 {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(q.stopCtx)
+
+	q.wg.Add(1)
+	go func() {
+		defer q.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				j := job
+				j.ID = ""
+				_, _ = q.Enqueue(j)
+			}
+		}
+	}()
+
+	return cancel
 }
 
 // Shutdown stops accepting new jobs and waits for active workers to finish or ctx to expire.

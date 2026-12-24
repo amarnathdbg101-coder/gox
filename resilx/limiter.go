@@ -169,6 +169,24 @@ func (kl *KeyedLimiter) Allow(key string) bool {
 	return bucket.Allow()
 }
 
+// Cleanup purges all key buckets that have been idle for longer than idleTTL.
+func (kl *KeyedLimiter) Cleanup(idleTTL time.Duration) {
+	if idleTTL <= 0 {
+		idleTTL = kl.idleTTL
+	}
+	now := time.Now()
+	for i := range kl.shards {
+		sh := &kl.shards[i]
+		sh.mu.Lock()
+		for k, v := range sh.entries {
+			if now.Sub(v.lastSeen) >= idleTTL {
+				delete(sh.entries, k)
+			}
+		}
+		sh.mu.Unlock()
+	}
+}
+
 func fnv1aShard(key string) uint32 {
 	const (
 		offset32 = 2166136261

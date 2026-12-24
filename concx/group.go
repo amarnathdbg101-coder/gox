@@ -89,6 +89,16 @@ func (g *Group) Go(fn func(ctx context.Context) error) {
 	}()
 }
 
+// GoSimple executes a simple error-returning function in a worker goroutine without requiring context in its signature.
+func (g *Group) GoSimple(fn func() error) {
+	if fn == nil {
+		return
+	}
+	g.Go(func(_ context.Context) error {
+		return fn()
+	})
+}
+
 // Wait saari launched goroutines ke complete hone ka wait karta hai aur errors return karta hai.
 func (g *Group) Wait() error {
 	g.wg.Wait()

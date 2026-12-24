@@ -23,6 +23,8 @@ const (
 
 type passwordConfig struct {
 	iterations int
+	saltBytes  int
+	hashBytes  int
 }
 
 // PasswordOption configures password hashing parameters.
@@ -37,25 +39,47 @@ func WithPasswordIterations(iterations int) PasswordOption {
 	}
 }
 
-// HashPassword hashes a plaintext password using PBKDF2-HMAC-SHA256 with a 16-byte random salt
+// WithPasswordSaltBytes sets a custom salt length in bytes (minimum 8 bytes).
+func WithPasswordSaltBytes(n int) PasswordOption {
+	return func(c *passwordConfig) {
+		if n >= 8 {
+			c.saltBytes = n
+		}
+	}
+}
+
+// WithPasswordHashBytes sets a custom output hash length in bytes (minimum 16 bytes).
+func WithPasswordHashBytes(n int) PasswordOption {
+	return func(c *passwordConfig) {
+		if n >= 16 {
+			c.hashBytes = n
+		}
+	}
+}
+
+// HashPassword hashes a plaintext password using PBKDF2-HMAC-SHA256 with a random salt
 // and returns a self-describing PHC string: $pbkdf2-sha256$i=<iter>$<salt>$<hash>.
 func HashPassword(password string, opts ...PasswordOption) (string, error) {
 	if password == "" {
 		return "", ErrInvalidLength
 	}
-	cfg := passwordConfig{iterations: DefaultPasswordIterations}
+	cfg := passwordConfig{
+		iterations: DefaultPasswordIterations,
+		saltBytes:  passwordSaltBytes,
+		hashBytes:  passwordHashBytes,
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
 
-	salt := make([]byte, passwordSaltBytes)
+	salt := make([]byte, cfg.saltBytes)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return "", fmt.Errorf("authx: salt generation failed: %w", err)
 	}
 
-	derived, err := pbkdf2.Key(sha256.New, password, salt, cfg.iterations, passwordHashBytes)
+	derived, err := pbkdf2.Key(sha256.New, password, salt, cfg.iterations, cfg.hashBytes)
 	if err != nil {
 		return "", fmt.Errorf("authx: pbkdf2 failed: %w", err)
 	}

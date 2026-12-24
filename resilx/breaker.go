@@ -139,6 +139,17 @@ func (cb *CircuitBreaker) State() State {
 	return st
 }
 
+// Reset manually resets the circuit breaker to Closed state and clears the error window.
+func (cb *CircuitBreaker) Reset() {
+	cb.mu.Lock()
+	fn, from, to := cb.setState(StateClosed)
+	cb.resetWindow()
+	cb.mu.Unlock()
+	if fn != nil {
+		fn(from, to)
+	}
+}
+
 // Execute runs fn guarded by the circuit breaker.
 func Execute[T any](ctx context.Context, cb *CircuitBreaker, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
@@ -152,6 +163,11 @@ func Execute[T any](ctx context.Context, cb *CircuitBreaker, fn func(context.Con
 	res, err := fn(ctx)
 	cb.afterCall(err)
 	return res, err
+}
+
+// Do is a shorthand alias for Execute.
+func Do[T any](ctx context.Context, cb *CircuitBreaker, fn func(context.Context) (T, error)) (T, error) {
+	return Execute(ctx, cb, fn)
 }
 
 func (cb *CircuitBreaker) beforeCall() error {

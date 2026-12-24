@@ -41,6 +41,21 @@ func Map[In any, Out any](ctx context.Context, items []In, workers int, fn func(
 		workers = len(items)
 	}
 
+	if len(items) == 1 || workers == 1 {
+		results := make([]Out, len(items))
+		for i, item := range items {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			res, err := callSafe(ctx, item, fn)
+			if err != nil {
+				return nil, fmt.Errorf("concx: item %d: %w", i, err)
+			}
+			results[i] = res
+		}
+		return results, nil
+	}
+
 	results := make([]Out, len(items))
 	var cursor atomic.Int64
 	var errOnce sync.Once

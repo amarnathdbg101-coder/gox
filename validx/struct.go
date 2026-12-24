@@ -17,11 +17,12 @@ type fieldRule struct {
 }
 
 type compiledField struct {
-	index       int
-	jsonName    string
-	isStruct    bool
-	isStructPtr bool
-	rules       []fieldRule
+	index         int
+	jsonName      string
+	isStruct      bool
+	isStructPtr   bool
+	isStructSlice bool
+	rules         []fieldRule
 }
 
 var (
@@ -68,6 +69,20 @@ func validateStructValue(sv reflect.Value, prefix string, v *Validator) {
 		if cf.isStructPtr {
 			if !fv.IsNil() {
 				validateStructValue(fv.Elem(), fieldName, v)
+			}
+			continue
+		}
+		if cf.isStructSlice {
+			for idx := 0; idx < fv.Len(); idx++ {
+				elem := fv.Index(idx)
+				elemPrefix := fmt.Sprintf("%s[%d]", fieldName, idx)
+				if elem.Kind() == reflect.Ptr {
+					if !elem.IsNil() {
+						validateStructValue(elem.Elem(), elemPrefix, v)
+					}
+				} else if elem.Kind() == reflect.Struct {
+					validateStructValue(elem, elemPrefix, v)
+				}
 			}
 			continue
 		}
@@ -120,6 +135,17 @@ func getCompiledFields(t reflect.Type) []compiledField {
 			})
 			continue
 		}
+		if sf.Type.Kind() == reflect.Slice {
+			elemType := sf.Type.Elem()
+			if elemType.Kind() == reflect.Struct || (elemType.Kind() == reflect.Ptr && elemType.Elem().Kind() == reflect.Struct) {
+				compiled = append(compiled, compiledField{
+					index:         i,
+					jsonName:      jsonName,
+					isStructSlice: true,
+				})
+				continue
+			}
+		}
 
 		vtag := sf.Tag.Get("validate")
 		if vtag == "" || vtag == "-" {
@@ -151,7 +177,7 @@ func parseValidateTag(tag string) []fieldRule {
 		}
 		key, val, hasVal := strings.Cut(p, "=")
 		switch key {
-		case "required", "email", "url", "uuid":
+		case "required", "email", "url", "uuid", "ip", "json", "alpha", "alphanumeric":
 			rules = append(rules, fieldRule{kind: key})
 		case "min", "max":
 			if hasVal {
@@ -182,6 +208,14 @@ func evalCompiledRule(fv reflect.Value, r fieldRule) string {
 			return URL(s)()
 		case "uuid":
 			return UUID(s)()
+		case "ip":
+			return IP(s)()
+		case "json":
+			return JSON(s)()
+		case "alpha":
+			return Alpha(s)()
+		case "alphanumeric":
+			return Alphanumeric(s)()
 		case "min":
 			if s != "" && utf8.RuneCountInString(s) < r.intVal {
 				return fmt.Sprintf("must be at least %d characters", r.intVal)

@@ -36,6 +36,19 @@ func GetRequestID(ctx context.Context) string {
 	return id
 }
 
+// SecurityHeaders standard production security headers set karta hai (OWASP guidelines).
+func SecurityHeaders() Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("X-XSS-Protection", "1; mode=block")
+			w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RequestID har request ko ek unique X-Request-ID assign karta hai (ya safe incoming header reuse karta hai).
 func RequestID() Middleware {
 	return func(next http.Handler) http.Handler {

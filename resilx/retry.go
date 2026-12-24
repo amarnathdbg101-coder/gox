@@ -93,6 +93,11 @@ func Retry[T any](ctx context.Context, fn func(context.Context) (T, error), opts
 	return zero, lastErr
 }
 
+// RetrySimple executes fn up to maxAttempts times with default exponential backoff.
+func RetrySimple[T any](ctx context.Context, maxAttempts int, fn func(context.Context) (T, error)) (T, error) {
+	return Retry(ctx, fn, WithMaxAttempts(maxAttempts))
+}
+
 func jitteredBackoff(attempt int, base, max time.Duration) time.Duration {
 	shift := attempt - 1
 	if shift > 30 {
@@ -171,6 +176,35 @@ type Policy[T any] struct {
 	Limiter   *TokenBucket
 	Breaker   *CircuitBreaker
 	RetryOpts []RetryOption
+}
+
+// NewPolicy creates a Policy ready for fluent configuration.
+func NewPolicy[T any]() Policy[T] {
+	return Policy[T]{}
+}
+
+// WithBulkhead configures a Bulkhead concurrency limit on Policy.
+func (p Policy[T]) WithBulkhead(maxConcurrent int, waitTimeout time.Duration) Policy[T] {
+	p.Bulkhead = NewBulkhead(maxConcurrent, waitTimeout)
+	return p
+}
+
+// WithRateLimiter configures a TokenBucket rate limiter on Policy.
+func (p Policy[T]) WithRateLimiter(ratePerSec float64, burst int) Policy[T] {
+	p.Limiter = NewTokenBucket(ratePerSec, burst)
+	return p
+}
+
+// WithCircuitBreaker configures a CircuitBreaker on Policy.
+func (p Policy[T]) WithCircuitBreaker(cb *CircuitBreaker) Policy[T] {
+	p.Breaker = cb
+	return p
+}
+
+// WithRetries configures Retry options on Policy.
+func (p Policy[T]) WithRetries(opts ...RetryOption) Policy[T] {
+	p.RetryOpts = append(p.RetryOpts, opts...)
+	return p
 }
 
 // Execute runs fn through: Bulkhead -> RateLimiter -> Retry(CircuitBreaker(fn)).

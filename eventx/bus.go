@@ -129,6 +129,47 @@ func (b *Bus) Subscribe(pattern string, fn Handler) (uint64, error) {
 	return id, nil
 }
 
+// Once registers a handler that executes once on the next matching event and then automatically unsubscribes.
+func (b *Bus) Once(pattern string, fn Handler) (uint64, error) {
+	if fn == nil {
+		return 0, ErrNilHandler
+	}
+	var subID uint64
+	var once sync.Once
+
+	wrapper := func(ctx context.Context, ev Event) error {
+		var err error
+		once.Do(func() {
+			b.Unsubscribe(subID)
+			err = fn(ctx, ev)
+		})
+		return err
+	}
+
+	id, err := b.Subscribe(pattern, wrapper)
+	if err != nil {
+		return 0, err
+	}
+	subID = id
+	return id, nil
+}
+
+// SubscribeMulti registers a handler across multiple topic patterns.
+func (b *Bus) SubscribeMulti(patterns []string, fn Handler) ([]uint64, error) {
+	if len(patterns) == 0 {
+		return nil, ErrInvalidTopic
+	}
+	ids := make([]uint64, 0, len(patterns))
+	for _, p := range patterns {
+		id, err := b.Subscribe(p, fn)
+		if err != nil {
+			return ids, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
 // Unsubscribe removes a subscription by ID in O(1) index lookup.
 func (b *Bus) Unsubscribe(subID uint64) bool {
 	b.mu.Lock()
@@ -203,6 +244,17 @@ func (b *Bus) PublishAsync(ctx context.Context, topic string, payload any) error
 		}
 	}
 	return nil
+}
+
+// PublishBatch publishes multiple events in order and joins any handler errors.
+func (b *Bus) PublishBatch(ctx context.Context, events ...Event) error {
+	var errs []error
+	for _, ev := range events {
+		if err := b.Publish(ctx, ev.Topic, ev.Payload); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Close stops accepting new events and waits for in-flight async handlers to drain.

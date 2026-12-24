@@ -2,9 +2,10 @@ package aix
 
 import (
 	"context"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -64,8 +65,8 @@ func TestRouterMultiProviderFailoverAndStream(t *testing.T) {
 
 	claudeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprintln(w, `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi "}}`)
-		_, _ = fmt.Fprintln(w, `data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"claude"}}`)
+		_, _ = io.WriteString(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi \"}}\n\n")
+		_, _ = io.WriteString(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"claude\"}}\n\n")
 	}))
 	defer claudeSrv.Close()
 
@@ -96,6 +97,126 @@ func TestRouterMultiProviderFailoverAndStream(t *testing.T) {
 	}
 }
 
+func TestFluentRequestAndHelpers(t *testing.T) {
+	req := NewRequest("Explain binary search").
+		WithSystem("Be concise").
+		WithTemperature(0.2).
+		WithMaxTokens(150).
+		WithJSON().
+		WithModel("gpt-4o").
+		WithTools(Tool{Name: "get_weather", Description: "Fetch weather"}).
+		WithImageURL("https://example.com/image.png").
+		WithImageData("image/png", []byte("fake-bytes"))
+
+	if req.System != "Be concise" || *req.Temperature != 0.2 || req.MaxTokens != 150 || !req.JSONMode || req.Model != "gpt-4o" {
+		t.Fatalf("fluent builder fields mismatch: %+v", req)
+	}
+	if len(req.Tools) != 1 || req.Tools[0].Name != "get_weather" {
+		t.Fatalf("expected tool get_weather, got %+v", req.Tools)
+	}
+	if len(req.Messages) != 1 || len(req.Messages[0].Images) != 2 {
+		t.Fatalf("expected 2 images attached to message, got %+v", req.Messages)
+	}
+}
+
+func TestGenerateTextAndGenerateJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"count\": 42, \"name\": \"Go\"}"}}]}`))
+	}))
+	defer srv.Close()
+
+	router := NewRouter(WithAdapter(NewOpenAIAdapter("openai", srv.URL, "gpt-4o-mini"), []string{"k1"}))
+
+	// Test GenerateText
+	txt, err := GenerateText(context.Background(), router, "Count items")
+	if err != nil || !strings.Contains(txt, "42") {
+		t.Fatalf("GenerateText failed: txt=%q err=%v", txt, err)
+	}
+
+	// Test GenerateJSON[T]
+	type stats struct {
+		Count int    `json:"count"`
+		Name  string `json:"name"`
+	}
+	data, err := GenerateJSON[stats](context.Background(), router, NewRequest("Get stats"))
+	if err != nil || data.Count != 42 || data.Name != "Go" {
+		t.Fatalf("GenerateJSON failed: data=%+v err=%v", data, err)
+	}
+}
+
+func TestNewRouterFromEnv(t *testing.T) {
+	_ = os.Unsetenv("OPENAI_API_KEY")
+	_ = os.Unsetenv("GEMINI_API_KEY")
+
+	_, err := NewRouterFromEnv()
+	if err != ErrNoKeysFound {
+		t.Fatalf("expected ErrNoKeysFound when env empty, got %v", err)
+	}
+
+	_ = os.Setenv("OPENAI_API_KEY", "sk-test-1,sk-test-2")
+	defer os.Unsetenv("OPENAI_API_KEY")
+
+	r, err := NewRouterFromEnv()
+	if err != nil || r == nil {
+		t.Fatalf("NewRouterFromEnv failed: err=%v", err)
+	}
+	if len(r.slots) != 1 {
+		t.Fatalf("expected 1 slot, got %d", len(r.slots))
+	}
+}
+
+func TestVisionAndToolsIntegration(t *testing.T) {
+	// 1. OpenAI Function Calling & Vision
+	openaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodyStr := string(body)
+
+		if !strings.Contains(bodyStr, `"image_url"`) || !strings.Contains(bodyStr, `"get_weather"`) {
+			t.Errorf("openai request missing vision or tools: %s", bodyStr)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices": [{
+				"message": {
+					"content": "",
+					"tool_calls": [{
+						"id": "call_123",
+						"function": {
+							"name": "get_weather",
+							"arguments": "{\"location\":\"Delhi\"}"
+						}
+					}]
+				}
+			}]
+		}`))
+	}))
+	defer openaiSrv.Close()
+
+	r := NewRouter(WithAdapter(NewOpenAIAdapter("openai", openaiSrv.URL, "gpt-4o"), []string{"k1"}))
+	req := NewRequest("What's the weather in this photo?").
+		WithTools(Tool{Name: "get_weather", Description: "Get weather for location"}).
+		WithImageData("image/png", []byte("fake-image"))
+
+	resp, err := r.Generate(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Generate vision+tools error = %v", err)
+	}
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "get_weather" || !strings.Contains(resp.ToolCalls[0].Arguments, "Delhi") {
+		t.Fatalf("unexpected tool call result: %+v", resp.ToolCalls)
+	}
+}
+
+func TestCustomHTTPClient(t *testing.T) {
+	customClient := &http.Client{Timeout: 5 * time.Second}
+	r := NewRouter(WithHTTPClient(customClient))
+
+	if r.client != customClient || r.streamClient != customClient {
+		t.Fatalf("WithHTTPClient failed to set custom client")
+	}
+}
+
 func TestRepairJSONAndUnmarshal(t *testing.T) {
 	broken := "Here is the JSON:\n```json\n{\"title\": \"Binary Search\", \"tags\": [\"dsa\", \"tree\",],\n```"
 	type item struct {
@@ -122,6 +243,37 @@ func TestRepairJSONAndUnmarshal(t *testing.T) {
 	got3, err := UnmarshalRepaired[item](withRawNewline)
 	if err != nil || got3.Title != "Line1\nLine2" {
 		t.Fatalf("raw newline repair failed: got=%+v err=%v", got3, err)
+	}
+}
+
+func TestRepairJSONWithJSComments(t *testing.T) {
+	jsonWithComments := "{\n// user comment\n\"title\": \"Linux Kernel\", /* inline comment */\n\"tags\": [\"os\", \"c\",],\n}"
+	type item struct {
+		Title string   `json:"title"`
+		Tags  []string `json:"tags"`
+	}
+	got, err := UnmarshalRepaired[item](jsonWithComments)
+	if err != nil || got.Title != "Linux Kernel" || len(got.Tags) != 2 {
+		t.Fatalf("failed to repair JSON with comments: got=%+v err=%v", got, err)
+	}
+}
+
+func TestMultiTurnAndStreamText(t *testing.T) {
+	req := NewRequest("Initial prompt").
+		WithUser("Hello").
+		WithAssistant("Hi there").
+		WithUser("How are you?")
+
+	if len(req.Messages) != 4 {
+		t.Fatalf("expected 4 messages, got %d", len(req.Messages))
+	}
+}
+
+func TestEmptyRequestValidation(t *testing.T) {
+	router := NewRouter(WithGemini([]string{"k1"}, "model"))
+	_, err := router.Generate(context.Background(), Request{Prompt: "   "})
+	if err != ErrEmptyPrompt {
+		t.Fatalf("expected ErrEmptyPrompt for whitespace prompt, got %v", err)
 	}
 }
 

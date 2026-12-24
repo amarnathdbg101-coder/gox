@@ -55,6 +55,53 @@ func TestCacheLRUEvictionAndOnEvict(t *testing.T) {
 	}
 }
 
+func TestBatchOperationsAndPeekHasGetSet(t *testing.T) {
+	c := New[string, int]()
+
+	// MSet and MGet
+	c.MSet(map[string]int{"k1": 10, "k2": 20})
+	res := c.MGet("k1", "k2", "k3")
+	if len(res) != 2 || res["k1"] != 10 || res["k2"] != 20 {
+		t.Fatalf("MSet/MGet failed: %+v", res)
+	}
+
+	// Has and Peek
+	if !c.Has("k1") || c.Has("k3") {
+		t.Fatalf("Has failed")
+	}
+	val, ok := c.Peek("k2")
+	if !ok || val != 20 {
+		t.Fatalf("Peek failed: val=%d ok=%v", val, ok)
+	}
+
+	// GetSet
+	oldVal, loaded := c.GetSet("k1", 100)
+	if !loaded || oldVal != 10 {
+		t.Fatalf("GetSet failed: oldVal=%d loaded=%v", oldVal, loaded)
+	}
+	if v, _ := c.Get("k1"); v != 100 {
+		t.Fatalf("expected 100 after GetSet, got %d", v)
+	}
+}
+
+func TestSweepIntervalAndClose(t *testing.T) {
+	c := New[string, string](
+		WithSweepInterval[string, string](20*time.Millisecond),
+		WithDefaultTTL[string, string](30*time.Millisecond),
+	)
+	defer c.Close()
+
+	c.Set("short", "expire-me")
+	if !c.Has("short") {
+		t.Fatal("expected short key to exist")
+	}
+
+	time.Sleep(80 * time.Millisecond)
+	if c.Len() != 0 {
+		t.Fatalf("expected background sweep to clean expired key, got Len=%d", c.Len())
+	}
+}
+
 func TestCacheGetOrLoadSingleflight(t *testing.T) {
 	c := New[string, string]()
 	var loads atomic.Int32

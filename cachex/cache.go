@@ -30,9 +30,10 @@ func (s Stats) HitRatio() float64 {
 }
 
 type cacheConfig[K comparable, V any] struct {
-	maxEntries int
-	defaultTTL time.Duration
-	onEvict    func(key K, val V)
+	maxEntries    int
+	defaultTTL    time.Duration
+	sweepInterval time.Duration
+	onEvict       func(key K, val V)
 }
 
 // Option Cache configuration customize karta hai.
@@ -56,7 +57,16 @@ func WithDefaultTTL[K comparable, V any](d time.Duration) Option[K, V] {
 	}
 }
 
-// WithOnEvict tab call hota hai jab koi entry LRU ya expiry ki wajah se evict hoti hai.
+// WithSweepInterval sets a background cleanup interval for expired entries across all shards.
+func WithSweepInterval[K comparable, V any](d time.Duration) Option[K, V] {
+	return func(c *cacheConfig[K, V]) {
+		if d > 0 {
+			c.sweepInterval = d
+		}
+	}
+}
+
+// WithOnEvict tab call hota hai jab koi entry LRU ya expiry ki वजह se evict hoti hai.
 func WithOnEvict[K comparable, V any](fn func(key K, val V)) Option[K, V] {
 	return func(c *cacheConfig[K, V]) {
 		c.onEvict = fn
@@ -147,6 +157,9 @@ type Cache[K comparable, V any] struct {
 
 	flightMu sync.Mutex
 	flights  map[K]*loadCall[V]
+
+	stopCh    chan struct{}
+	closeOnce sync.Once
 }
 
 // New ek configured generic Cache banata hai.
@@ -179,7 +192,64 @@ func New[K comparable, V any](opts ...Option[K, V]) *Cache[K, V] {
 			evictCnt: &c.evictions,
 		}
 	}
+
+	if cfg.sweepInterval > 0 {
+		c.stopCh = make(chan struct{})
+		go c.sweepLoop(cfg.sweepInterval)
+	}
+
 	return c
+}
+
+// Close stops any active background sweep goroutine started by WithSweepInterval.
+func (c *Cache[K, V]) Close() {
+	c.closeOnce.Do(func() {
+		if c.stopCh != nil {
+			close(c.stopCh)
+		}
+	})
+}
+
+func (c *Cache[K, V]) sweepLoop(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-ticker.C:
+			c.sweepExpired()
+		}
+	}
+}
+
+func (c *Cache[K, V]) sweepExpired() {
+	now := time.Now().UnixNano()
+	type evictedItem struct {
+		k K
+		v V
+	}
+	for i := range c.shards {
+		s := &c.shards[i]
+		s.mu.Lock()
+		var evicted []evictedItem
+		for _, e := range s.items {
+			if e.isExpired(now) {
+				ek, ev := s.removeEntry(e, true)
+				if s.onEvict != nil {
+					evicted = append(evicted, evictedItem{k: ek, v: ev})
+				}
+			}
+		}
+		onEvict := s.onEvict
+		s.mu.Unlock()
+
+		if onEvict != nil {
+			for _, item := range evicted {
+				onEvict(item.k, item.v)
+			}
+		}
+	}
 }
 
 // Get O(1) me key lookup karta hai, expired hone par lazy delete karta hai, aur LRU order update karta hai.
@@ -211,6 +281,38 @@ func (c *Cache[K, V]) Get(key K) (V, bool) {
 
 	c.hits.Add(1)
 	return val, true
+}
+
+// Peek returns the cached value for key without updating its LRU position or hit/miss counters.
+func (c *Cache[K, V]) Peek(key K) (V, bool) {
+	s := c.getShard(key)
+
+	s.mu.Lock()
+	e, ok := s.items[key]
+	if !ok {
+		s.mu.Unlock()
+		var zero V
+		return zero, false
+	}
+	if e.expiresAt > 0 && time.Now().UnixNano() >= e.expiresAt {
+		ek, ev := s.removeEntry(e, true)
+		onEvict := s.onEvict
+		s.mu.Unlock()
+		if onEvict != nil {
+			onEvict(ek, ev)
+		}
+		var zero V
+		return zero, false
+	}
+	val := e.val
+	s.mu.Unlock()
+	return val, true
+}
+
+// Has reports whether key exists in the cache and is not expired.
+func (c *Cache[K, V]) Has(key K) bool {
+	_, ok := c.Peek(key)
+	return ok
 }
 
 // Set O(1) me key-value store karta hai. Optional custom ttl pass kar sakte hain (0 = no expiry).
@@ -274,6 +376,54 @@ func (c *Cache[K, V]) Set(key K, val V, ttl ...time.Duration) {
 	}
 }
 
+// GetSet atomically updates key to val and returns its previous value and true if present.
+func (c *Cache[K, V]) GetSet(key K, val V, ttl ...time.Duration) (V, bool) {
+	d := c.defaultTTL
+	if len(ttl) > 0 {
+		d = ttl[0]
+	}
+
+	var exp int64
+	if d > 0 {
+		exp = time.Now().Add(d).UnixNano()
+	}
+	now := time.Now().UnixNano()
+
+	s := c.getShard(key)
+	s.mu.Lock()
+	if existing, ok := s.items[key]; ok && !existing.isExpired(now) {
+		oldVal := existing.val
+		existing.val = val
+		existing.expiresAt = exp
+		s.moveToFront(existing)
+		s.mu.Unlock()
+		c.hits.Add(1)
+		return oldVal, true
+	}
+	s.mu.Unlock()
+	c.Set(key, val, ttl...)
+	var zero V
+	return zero, false
+}
+
+// MGet returns a map containing all found non-expired keys and their values.
+func (c *Cache[K, V]) MGet(keys ...K) map[K]V {
+	out := make(map[K]V, len(keys))
+	for _, k := range keys {
+		if val, ok := c.Get(k); ok {
+			out[k] = val
+		}
+	}
+	return out
+}
+
+// MSet inserts multiple key-value pairs into the cache with an optional TTL override.
+func (c *Cache[K, V]) MSet(items map[K]V, ttl ...time.Duration) {
+	for k, v := range items {
+		c.Set(k, v, ttl...)
+	}
+}
+
 // GetOrLoad cache check karta hai; miss hone par Singleflight se loader(ctx) ko sirf 1 baar chalata hai
 // (Cache Stampede protection) aur result ko cache me save kar deta hai.
 func (c *Cache[K, V]) GetOrLoad(ctx context.Context, key K, ttl time.Duration, loader func(context.Context) (V, error)) (val V, err error) {
@@ -320,11 +470,7 @@ func (c *Cache[K, V]) GetOrLoad(ctx context.Context, key K, ttl time.Duration, l
 
 	call.val, call.err = loader(ctx)
 	if call.err == nil {
-		if ttl > 0 {
-			c.Set(key, call.val, ttl)
-		} else {
-			c.Set(key, call.val) // ttl <= 0 par defaultTTL use karein
-		}
+		c.Set(key, call.val, ttl)
 	}
 	return
 }
@@ -382,7 +528,6 @@ func (c *Cache[K, V]) Stats() Stats {
 }
 
 func (c *Cache[K, V]) getShard(key K) *shard[K, V] {
-	// fmt.Sprint key hashing fallback se bachne ke liye fast inline FNV-1a over string/int types
 	var h uint32 = 2166136261
 	switch k := any(key).(type) {
 	case string:
@@ -396,6 +541,14 @@ func (c *Cache[K, V]) getShard(key K) *shard[K, V] {
 		h = uint32(k) ^ uint32(k>>32)
 	case uint64:
 		h = uint32(k) ^ uint32(k>>32)
+	case int32:
+		h = uint32(k)
+	case uint32:
+		h = k
+	case uint:
+		h = uint32(k)
+	case byte:
+		h = uint32(k)
 	default:
 		s := fmt.Sprint(k)
 		for i := 0; i < len(s); i++ {

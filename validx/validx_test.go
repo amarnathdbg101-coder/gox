@@ -37,6 +37,71 @@ func TestFluentValidatorAndJSONFormat(t *testing.T) {
 	}
 }
 
+func TestBooleanHelpersAndNewRules(t *testing.T) {
+	if !IsEmail("test@example.com") || IsEmail("invalid-email") {
+		t.Error("IsEmail failed")
+	}
+	if !IsURL("https://example.com") || IsURL("ftp://bad") {
+		t.Error("IsURL failed")
+	}
+	if !IsUUID("550e8400-e29b-41d4-a716-446655440000") || IsUUID("123") {
+		t.Error("IsUUID failed")
+	}
+	if !IsIP("192.168.1.1") || !IsIP("2001:db8::1") || IsIP("999.999.999.999") {
+		t.Error("IsIP failed")
+	}
+	if !IsJSON(`{"a":1}`) || IsJSON(`{bad}`) {
+		t.Error("IsJSON failed")
+	}
+	if !IsAlpha("Aman") || IsAlpha("Aman123") {
+		t.Error("IsAlpha failed")
+	}
+	if !IsAlphanumeric("Aman123") || IsAlphanumeric("Aman@123") {
+		t.Error("IsAlphanumeric failed")
+	}
+
+	v := New()
+	v.Check("ip", IP("invalid-ip"))
+	v.Check("json", JSON("invalid-json"))
+	v.Check("name", Alpha("Aman123"))
+
+	var ve *ValidationErrors
+	if !errors.As(v.Err(), &ve) || len(ve.Fields) != 3 {
+		t.Fatalf("expected 3 validation errors, got %+v", ve.Fields)
+	}
+}
+
+func TestStructSliceValidation(t *testing.T) {
+	type OrderItem struct {
+		Name  string `json:"name" validate:"required,min=2"`
+		Count int    `json:"count" validate:"min=1"`
+	}
+	type Order struct {
+		Items []OrderItem `json:"items"`
+	}
+
+	order := Order{
+		Items: []OrderItem{
+			{Name: "Book", Count: 2},
+			{Name: "", Count: 0},
+		},
+	}
+
+	err := Struct(&order)
+	if err == nil {
+		t.Fatal("expected validation errors in slice items")
+	}
+
+	var ve *ValidationErrors
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected *ValidationErrors")
+	}
+
+	if ve.Fields["items[1].name"] == "" || ve.Fields["items[1].count"] == "" {
+		t.Fatalf("expected errors for items[1].name and items[1].count, got %+v", ve.Fields)
+	}
+}
+
 func TestStructTagValidatorAndCache(t *testing.T) {
 	type Address struct {
 		City string `json:"city" validate:"required,min=2"`

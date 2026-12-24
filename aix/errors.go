@@ -14,6 +14,8 @@ var (
 	ErrEmptyPrompt = errors.New("aix: empty prompt or messages")
 	// ErrInvalidJSON indicates the LLM output could not be repaired into valid JSON.
 	ErrInvalidJSON = errors.New("aix: unable to repair output into valid JSON")
+	// ErrNoKeysFound indicates NewRouterFromEnv found no API keys in environment variables.
+	ErrNoKeysFound = errors.New("aix: no provider API keys found in environment variables")
 )
 
 // ProviderError represents an upstream HTTP or API error returned by an AI provider.

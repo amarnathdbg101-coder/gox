@@ -1,31 +1,25 @@
 # `httpx` — Resilient HTTP Client & Hardened Server Toolkit
 
-A zero-dependency Go package that fixes the dangerous defaults of `net/http` on both the **client** and **server** sides.
+A zero-dependency Go package that fixes the dangerous defaults of `net/http` on both the **client** and **server** sides (`github.com/amarnathdbg101-coder/gox/httpx`).
 
 ---
 
-## The Problem
+## Features
 
-1. **`http.DefaultClient` Hangs & Bottlenecks:** It has no timeout (`0`) and keeps only 2 idle connections per host, causing goroutine leaks and slow handshakes under load.
-2. **Response Memory Bombs (OOM):** Reading an unbounded `resp.Body` lets a huge upstream response crash your server.
-3. **Missing Retries:** Transient `429` / `502` / `503` / `504` errors need exponential backoff with jitter and `Retry-After` support — without retrying non-idempotent `POST` requests.
-4. **Slowloris Attacks:** `http.ListenAndServe` has `ReadHeaderTimeout: 0`, letting slow clients exhaust server file descriptors.
-5. **Unsafe JSON Decoding:** `json.NewDecoder(r.Body).Decode` without `http.MaxBytesReader` allows unbounded request body attacks and silently ignores unknown fields.
-6. **Boilerplate & Crashes:** Every API needs panic recovery, `X-Request-ID` (sanitized against log injection), structured `slog` logging, and graceful shutdown.
-
-## The Solution
-
-- **Tuned HTTP Client (`NewClient`):** Configures `http.Transport` pooling (`100` max idle, `10` per host, `3s` dial timeout), `10MB` max response size, and safe idempotent retries with jitter + `Retry-After`.
-- **1-Line Typed JSON Calls:** `GetJSON[T]`, `PostJSON[Req, Res]`, and `DoJSON[T]` (for custom headers like `Authorization`).
-- **Safe Server JSON (`DecodeJSON[T]` / `WriteJSON` / `WriteError`):** Enforces `MaxBytesReader`, `DisallowUnknownFields`, rejects trailing garbage, and gives exact error messages (byte offset, field name, type).
-- **Hardened Server (`NewServer` + `ListenAndServeGraceful`):** Sets `ReadHeaderTimeout: 5s`, `ReadTimeout: 15s`, `WriteTimeout: 30s`, `IdleTimeout: 60s`, and drains active requests on `SIGINT`/`SIGTERM`.
-- **Standard Middlewares (`Chain`, `RequestID`, `Recover`, `Logger`):** Works with both `net/http` and `chi`.
+- **Tuned HTTP Client (`NewClient`):** Configures `http.Transport` pooling (`100` max idle, `10` per host, `3s` dial timeout), `10MB` max response size limit, and safe idempotent retries with exponential backoff + jitter + `Retry-After`.
+- **Structured Error Handling (`HTTPError`):** Non-2xx responses return `&HTTPError{StatusCode, Message, Method, URL}` allowing clean status checks with `errors.As(err, &httpErr)`.
+- **Full REST Helper Methods:** `GetJSON[T]`, `PostJSON[Req, Res]`, `PutJSON[Req, Res]`, `PatchJSON[Req, Res]`, `DeleteJSON[Res]`, and `DoJSON[T]`.
+- **1-Line Shorthands:** `httpx.Get[T](url)` and `httpx.Post[Req, Res](url, payload)` using the default shared hardened client.
+- **204 No Content Safety:** `DoJSON` handles empty response bodies and `204 No Content` gracefully without `io.EOF` decoding errors.
+- **Safe Server JSON (`DecodeJSON[T]` / `WriteJSON` / `WriteError`):** Enforces `MaxBytesReader`, `DisallowUnknownFields`, rejects trailing garbage, and provides exact syntax/type/size error messages.
+- **Production Security Middlewares:** `SecurityHeaders()` (`nosniff`, `DENY`, `XSS`, `Referrer-Policy`), `RequestID()` (sanitizes CRLF/log injection), `Recover()`, and `Logger()`.
+- **Hardened Server (`NewServer` + `ListenAndServeGraceful`):** Sets `ReadHeaderTimeout: 5s`, `ReadTimeout: 15s`, `WriteTimeout: 30s`, `IdleTimeout: 60s` (protects against Slowloris), and drains active requests on `SIGINT`/`SIGTERM`.
 
 ---
 
 ## Quick Start
 
-### 1. Resilient HTTP Client
+### 1. Resilient REST Client & Structured Errors
 
 ```go
 client := httpx.NewClient(
@@ -34,26 +28,32 @@ client := httpx.NewClient(
 	httpx.WithMaxBodyBytes(2<<20), // 2 MB limit
 )
 
-// Simple GET
+// GET, POST, PUT, PATCH, DELETE
 user, err := httpx.GetJSON[User](ctx, client, "https://api.example.com/users/1")
+if err != nil {
+	var httpErr *httpx.HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		// Handle 404 cleanly
+	}
+}
 
-// Simple POST
-created, err := httpx.PostJSON[CreateUser, User](ctx, client, "https://api.example.com/users", payload)
-
-// Custom request with Authorization header
-req, _ := http.NewRequestWithContext(ctx, http.MethodPut, "https://api.example.com/me", body)
-req.Header.Set("Authorization", "Bearer "+token)
-updated, err := httpx.DoJSON[User](client, req)
+updated, err := httpx.PutJSON[UpdateUser, User](ctx, client, "https://api.example.com/users/1", updatePayload)
 ```
 
-### 2. Hardened Server + JSON + Middlewares
+### 2. 1-Line Shorthands
 
 ```go
-logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+// Direct 1-liner GET and POST
+data, err := httpx.Get[MyType]("https://api.example.com/data")
+res, err := httpx.Post[CreateReq, CreateRes]("https://api.example.com/users", payload)
+```
 
+### 3. Hardened Server & Middlewares
+
+```go
 mux := http.NewServeMux()
 mux.HandleFunc("POST /users", func(w http.ResponseWriter, r *http.Request) {
-	req, err := httpx.DecodeJSON[CreateUser](w, r, 1<<20) // 1 MB max
+	req, err := httpx.DecodeJSON[CreateUser](w, r, 1<<20) // 1 MB max limit
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
@@ -63,9 +63,10 @@ mux.HandleFunc("POST /users", func(w http.ResponseWriter, r *http.Request) {
 
 handler := httpx.Chain(
 	mux,
-	httpx.RequestID(),      // Generates or sanitizes X-Request-ID
-	httpx.Logger(logger),   // Logs method, path, status, duration_ms, request_id
-	httpx.Recover(logger),  // Catches panics -> returns 500 JSON safely
+	httpx.SecurityHeaders(), // Sets OWASP security headers
+	httpx.RequestID(),       // Generates or sanitizes X-Request-ID
+	httpx.Logger(logger),    // Logs method, path, status, duration_ms, request_id
+	httpx.Recover(logger),   // Catches panics -> returns 500 JSON safely
 )
 
 srv := httpx.NewServer(":8080", handler)
@@ -73,17 +74,3 @@ if err := httpx.ListenAndServeGraceful(ctx, srv, 10*time.Second); err != nil {
 	logger.Error("server stopped", "err", err)
 }
 ```
-
----
-
-## API Reference
-
-| Helper | Purpose |
-| :--- | :--- |
-| `httpx.NewClient(opts...)` | Pooled client with `WithTimeout`, `WithResponseHeaderTimeout`, `WithNetwork` (`tcp`/`tcp4`/`tcp6`), `WithRetries`, `WithMaxBodyBytes`, `WithTransport` |
-| `httpx.GetJSON[T]` / `PostJSON[Req, Res]` / `DoJSON[T]` | Size-limited, leak-free typed JSON client calls |
-| `httpx.DecodeJSON[T](w, r, maxBytes)` | Strict JSON body decoder with exact syntax/type/size errors |
-| `httpx.WriteJSON` / `WriteError` | Clean JSON responses (`204 No Content` safe) |
-| `httpx.Chain` / `RequestID` / `Recover` / `Logger` | `net/http` & `chi` compatible middlewares |
-| `httpx.NewServer(addr, handler, opts...)` | Slowloris-hardened `*http.Server` |
-| `httpx.ListenAndServeGraceful(ctx, srv, timeout)` | Graceful shutdown on `SIGINT`/`SIGTERM` or context cancel |

@@ -2,40 +2,48 @@
 
 Zero-dependency fault-tolerance and resilience library for Go (`github.com/amarnathdbg101-coder/gox/resilx`).
 
-## The Problem
+## Features & Highlights
 
-When a backend calls external services (LLMs like Gemini/OpenAI, payment gateways, Telegram, databases, or webhooks), one slow or failing dependency can cascade and take down the entire server:
-- Retrying blindly without jitter creates thundering herds.
-- Waiting on a dead service wastes threads and timeouts instead of failing fast.
-- Unbounded concurrent calls exhaust memory and connection pools.
-
-## How `resilx` Solves It
-
-- **Sliding-Window Circuit Breaker (`CircuitBreaker`):** Uses a fixed-size `O(1)` ring buffer to track recent success/failure ratios and transition cleanly between `Closed`, `Open` (fast-fail with `ErrCircuitOpen`), and `HalfOpen` probe states.
-- **Token Bucket & 64-Shard Keyed Limiter (`TokenBucket`, `KeyedLimiter`):** `O(1)` rate limiting globally or per-tenant/per-API-key across 64 `FNV-1a` shards.
-- **Exponential Backoff + Jitter (`Retry`):** Capped exponential backoff with jitter (`[backoff/2, backoff]`) and `WithRetryIf` predicates.
-- **Bulkhead (`Bulkhead`) & Composable `Policy[T]`:** Bounds concurrent executions (`ErrBulkheadFull`) and combines `Bulkhead -> RateLimiter -> Retry -> CircuitBreaker` in one call.
+- **Fluent Policy Pipeline (`NewPolicy`):** Fluent builder to compose `Bulkhead -> RateLimiter -> Retry -> CircuitBreaker` in 1 line.
+- **Sliding-Window Circuit Breaker (`CircuitBreaker`):** Fixed-size $O(1)$ ring buffer tracking success/failure ratios with automatic/manual `Reset()` capabilities.
+- **Token Bucket & 64-Shard Keyed Limiter (`KeyedLimiter`):** Low-contention rate limiting globally or per-tenant/per-API-key with `Cleanup(idleTTL)` support.
+- **Shorthands (`Do`, `RetrySimple`):** `resilx.Do[T](ctx, cb, fn)` and `resilx.RetrySimple[T](ctx, 3, fn)` for quick ad-hoc resilience.
+- **Exponential Backoff + Full Jitter:** Retries failed operations with full jitter (`[backoff/2, backoff]`) and `WithRetryIf` error predicates.
+- **Bulkhead Pattern:** Limits concurrent executions (`ErrBulkheadFull`) with optional queue timeouts.
 
 ## Quick Start
 
+### 1. Fluent Policy Builder Pipeline
+
 ```go
-policy := resilx.Policy[string]{
-    Bulkhead: resilx.NewBulkhead(16, 100*time.Millisecond),
-    Limiter:  resilx.NewTokenBucket(50, 10),
-    Breaker: resilx.NewCircuitBreaker(
-        resilx.WithWindowSize(20),
-        resilx.WithFailureThreshold(0.5, 10),
-        resilx.WithOpenTimeout(15*time.Second),
-    ),
-    RetryOpts: []resilx.RetryOption{
-        resilx.WithMaxAttempts(3),
-        resilx.WithRetryBackoff(50*time.Millisecond, 2*time.Second),
-    },
-}
+policy := resilx.NewPolicy[string]().
+	WithBulkhead(16, 100*time.Millisecond).
+	WithRateLimiter(50, 10).
+	WithCircuitBreaker(resilx.NewCircuitBreaker(
+		resilx.WithWindowSize(20),
+		resilx.WithFailureThreshold(0.5, 10),
+		resilx.WithOpenTimeout(15*time.Second),
+	)).
+	WithRetries(
+		resilx.WithMaxAttempts(3),
+		resilx.WithRetryBackoff(50*time.Millisecond, 2*time.Second),
+	)
 
 res, err := policy.Execute(ctx, func(ctx context.Context) (string, error) {
-    return callExternalAPI(ctx)
+	return callExternalAPI(ctx)
 })
+```
+
+### 2. Quick Shorthands & Circuit Breaker Reset
+
+```go
+// 1-line simple retry
+val, err := resilx.RetrySimple(ctx, 3, func(ctx context.Context) (User, error) {
+	return fetchUser(ctx)
+})
+
+// Manual breaker reset on admin/health trigger
+cb.Reset()
 ```
 
 ## Typed Errors

@@ -23,6 +23,14 @@ func TestMapAndForEachOrderAndPanicRecovery(t *testing.T) {
 		}
 	}
 
+	// Single item fast path check
+	singleGot, err := Map(context.Background(), []int{9}, 4, func(ctx context.Context, n int) (int, error) {
+		return n * n, nil
+	})
+	if err != nil || len(singleGot) != 1 || singleGot[0] != 81 {
+		t.Fatalf("single item Map fast path failed: %v", singleGot)
+	}
+
 	// Panic inside worker must NOT crash process, must return *PanicError
 	_, err = Map(context.Background(), items, 2, func(ctx context.Context, n int) (int, error) {
 		if n == 4 {
@@ -33,6 +41,38 @@ func TestMapAndForEachOrderAndPanicRecovery(t *testing.T) {
 	var pErr *PanicError
 	if !errors.As(err, &pErr) {
 		t.Fatalf("expected *PanicError, got %v", err)
+	}
+}
+
+func TestStreamChannelAndGoSimple(t *testing.T) {
+	// 1. Group GoSimple
+	g, _ := NewGroup(context.Background())
+	ran := false
+	g.GoSimple(func() error {
+		ran = true
+		return nil
+	})
+	if err := g.Wait(); err != nil || !ran {
+		t.Fatalf("GoSimple failed: err=%v ran=%v", err, ran)
+	}
+
+	// 2. Stream Channel Worker Pool
+	inCh := make(chan int, 5)
+	for i := 1; i <= 5; i++ {
+		inCh <- i
+	}
+	close(inCh)
+
+	outCh := Stream(context.Background(), inCh, 2, func(ctx context.Context, n int) (int, error) {
+		return n * 10, nil
+	})
+
+	var results []int
+	for res := range outCh {
+		results = append(results, res)
+	}
+	if len(results) != 5 {
+		t.Fatalf("expected 5 results from Stream, got %d", len(results))
 	}
 }
 

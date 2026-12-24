@@ -3,6 +3,8 @@ package concx
 import (
 	"context"
 	"errors"
+	"runtime"
+	"sync"
 	"time"
 )
 
@@ -50,6 +52,56 @@ func (s *Semaphore) Release() error {
 	default:
 		return errors.New("concx: semaphore release without matching acquire")
 	}
+}
+
+// Stream processes incoming items from channel in using worker goroutines in parallel
+// and emits successfully processed results onto the returned channel.
+func Stream[In any, Out any](ctx context.Context, in <-chan In, workers int, fn func(context.Context, In) (Out, error)) <-chan Out {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if workers <= 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+
+	out := make(chan Out)
+	if fn == nil || in == nil {
+		close(out)
+		return out
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case item, ok := <-in:
+					if !ok {
+						return
+					}
+					res, err := callSafe(ctx, item, fn)
+					if err == nil {
+						select {
+						case out <- res:
+						case <-ctx.Done():
+							return
+						}
+					}
+				}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+
+	return out
 }
 
 // Batch streaming channel se items ko maxSize ya maxWait timeout (jo pehle ho) ke hisaab se

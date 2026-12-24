@@ -52,6 +52,34 @@ func TestChainConditionalAndHeartbeat(t *testing.T) {
 	}
 }
 
+func TestNoCacheStripSlashesAndSetHeader(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /users", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	h := Chain(
+		mux,
+		NoCache(),
+		StripSlashes(),
+		SetHeader("X-Custom-App", "StudySilo"),
+	)
+
+	rec := httptest.NewRecorder()
+	// Call with trailing slash: /users/
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/users/", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected /users/ to be stripped to /users and succeed, got status %d", rec.Code)
+	}
+	if rec.Header().Get("Cache-Control") != "no-cache, no-store, must-revalidate" {
+		t.Errorf("NoCache header missing: %s", rec.Header().Get("Cache-Control"))
+	}
+	if rec.Header().Get("X-Custom-App") != "StudySilo" {
+		t.Errorf("SetHeader value missing: %s", rec.Header().Get("X-Custom-App"))
+	}
+}
+
 func TestObservabilityRecoverRequestIDLogger(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))

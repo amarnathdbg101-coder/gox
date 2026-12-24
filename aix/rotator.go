@@ -85,18 +85,22 @@ func (r *KeyRotator) Next() (string, error) {
 	return earliest.key, ErrAllKeysExhausted
 }
 
-// MarkRateLimited puts key into cooldown for d duration.
+// MarkRateLimited puts key into cooldown for d duration (with exponential backoff on consecutive failures).
 func (r *KeyRotator) MarkRateLimited(key string, d time.Duration) {
 	if d <= 0 {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	until := r.nowFn().Add(d)
 	for _, ks := range r.keys {
 		if ks.key == key {
 			ks.failures++
-			ks.cooldownUntil = until
+			multiplier := 1 << min(ks.failures-1, 10)
+			adjusted := d * time.Duration(multiplier)
+			if adjusted > 24*time.Hour {
+				adjusted = 24 * time.Hour
+			}
+			ks.cooldownUntil = r.nowFn().Add(adjusted)
 			return
 		}
 	}
