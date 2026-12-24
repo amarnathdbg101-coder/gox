@@ -46,6 +46,53 @@ func TestParseEdgeCases(t *testing.T) {
 	}
 }
 
+func TestTypedSlicesAndMapBinding(t *testing.T) {
+	t.Setenv("TEST_INTS", "1, 2, 3, 4")
+	t.Setenv("TEST_BOOLS", "true, false, true")
+	t.Setenv("TEST_COLONS", "a:1; b:2; c:3")
+	t.Setenv("TEST_MAP", "k1:v1, k2:v2")
+
+	ints := Get[[]int]("TEST_INTS", nil)
+	if len(ints) != 4 || ints[0] != 1 || ints[3] != 4 {
+		t.Fatalf("Get[[]int] failed: %v", ints)
+	}
+
+	bools := Get[[]bool]("TEST_BOOLS", nil)
+	if len(bools) != 3 || !bools[0] || bools[1] || !bools[2] {
+		t.Fatalf("Get[[]bool] failed: %v", bools)
+	}
+
+	type Config struct {
+		Colons []string          `env:"TEST_COLONS" envDivider:";"`
+		MapVal map[string]string `env:"TEST_MAP"`
+	}
+
+	var cfg Config
+	if err := Load(&cfg); err != nil {
+		t.Fatalf("Load with envDivider and map failed: %v", err)
+	}
+
+	if len(cfg.Colons) != 3 || cfg.Colons[0] != "a:1" {
+		t.Fatalf("unexpected envDivider result: %v", cfg.Colons)
+	}
+	if len(cfg.MapVal) != 2 || cfg.MapVal["k1"] != "v1" || cfg.MapVal["k2"] != "v2" {
+		t.Fatalf("unexpected map result: %v", cfg.MapVal)
+	}
+}
+
+func TestSecretUnmarshal(t *testing.T) {
+	type item struct {
+		Pass Secret `json:"pass"`
+	}
+	var got item
+	if err := json.Unmarshal([]byte(`{"pass": "my-secret-123"}`), &got); err != nil {
+		t.Fatalf("UnmarshalJSON failed: %v", err)
+	}
+	if got.Pass.Reveal() != "my-secret-123" {
+		t.Fatalf("Secret UnmarshalJSON failed: got=%q", got.Pass.Reveal())
+	}
+}
+
 func TestSecretRedaction(t *testing.T) {
 	raw := "super-secret-jwt-key-123"
 	sec := NewSecret(raw)
@@ -270,5 +317,46 @@ func BenchmarkGetInt(b *testing.B) {
 		if v := Get("BENCH_PORT", 3000); v != 8080 {
 			b.Fatalf("unexpected %d", v)
 		}
+	}
+}
+
+func TestParseFilesAndBindMapPure(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, ".env")
+	local := filepath.Join(dir, ".env.local")
+	if err := os.WriteFile(base, []byte("PORT=8080\nHOST=localhost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(local, []byte("PORT=9090\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const sentinelKey = "ENVX_PURE_SENTINEL_KEY"
+	if err := os.WriteFile(local, []byte("PORT=9090\n"+sentinelKey+"=from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	merged, err := ParseFiles(WithFile(base, local))
+	if err != nil {
+		t.Fatalf("ParseFiles() error = %v", err)
+	}
+	if merged["PORT"] != "9090" || merged["HOST"] != "localhost" {
+		t.Fatalf("unexpected merged map: %+v", merged)
+	}
+	// Verify global OS env was NOT mutated.
+	if _, exists := os.LookupEnv(sentinelKey); exists {
+		t.Fatalf("ParseFiles mutated global OS env for %s", sentinelKey)
+	}
+
+	type pureCfg struct {
+		Port uint16 `env:"PORT"`
+		Host string `env:"HOST"`
+	}
+	var cfg pureCfg
+	if err := BindMap(&cfg, merged); err != nil {
+		t.Fatalf("BindMap() error = %v", err)
+	}
+	if cfg.Port != 9090 || cfg.Host != "localhost" {
+		t.Fatalf("unexpected BindMap result: %+v", cfg)
 	}
 }

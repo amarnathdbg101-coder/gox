@@ -1,6 +1,7 @@
 package envx
 
 import (
+	"encoding/json"
 	"log/slog"
 )
 
@@ -48,7 +49,23 @@ func (s Secret) MarshalText() ([]byte, error) {
 	return []byte(redactedText), nil
 }
 
+// UnmarshalText encoding.TextUnmarshaler implement karta hai.
+func (s *Secret) UnmarshalText(text []byte) error {
+	s.value = string(text)
+	return nil
+}
+
 // MarshalJSON json.Marshaler implement karta hai taaki JSON response me secret leak na ho.
 func (s Secret) MarshalJSON() ([]byte, error) {
 	return []byte(`"` + redactedText + `"`), nil
+}
+
+// UnmarshalJSON json.Unmarshaler implement karta hai.
+func (s *Secret) UnmarshalJSON(data []byte) error {
+	var str string
+	if err := json.Unmarshal(data, &str); err != nil {
+		return err
+	}
+	s.value = str
+	return nil
 }

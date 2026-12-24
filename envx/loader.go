@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 )
 
 // loadOptions Load aur LoadFile ke behavior ko configure karta hai.
@@ -24,16 +25,18 @@ func WithFile(paths ...string) Option {
 	}
 }
 
-// WithRequiredFile enable karne par agar .env file missing ho toh error return hota hai.
-// Default me missing .env file skip hoti hai (Docker/Production friendly).
+// WithRequiredFile requires every file configured via WithFile(...) to exist.
+// For example, WithFile(".env", ".env.local") + WithRequiredFile() returns an error if either file is missing.
+// By default, missing files are skipped (Docker/Production friendly).
 func WithRequiredFile() Option {
 	return func(o *loadOptions) {
 		o.requiredFile = true
 	}
 }
 
-// WithOverload enable karne par .env file existing OS environment variables ko overwrite kar deti hai.
-// Default me OS environment variables ki priority zyada hoti hai.
+// WithOverload causes LoadFile/Load to overwrite existing OS environment variables.
+// Note: Repeated LoadFile calls without WithOverload will keep values set by the first call
+// because those keys are now present in the OS environment.
 func WithOverload() Option {
 	return func(o *loadOptions) {
 		o.overload = true
@@ -61,6 +64,27 @@ func ParseFile(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("envx: parse %q: %w", path, err)
 	}
 	return parsed, nil
+}
+
+// ParseFiles parses and merges one or more .env files in order into a map[string]string
+// without mutating the global OS environment. Later files override earlier ones.
+func ParseFiles(opts ...Option) (map[string]string, error) {
+	cfg := buildOptions(opts...)
+	merged := make(map[string]string)
+
+	for _, path := range cfg.files {
+		parsed, err := ParseFile(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !cfg.requiredFile {
+				continue
+			}
+			return nil, err
+		}
+		for k, v := range parsed {
+			merged[k] = v
+		}
+	}
+	return merged, nil
 }
 
 // LoadFile .env file(s) ko parse karke OS environment me load karta hai.
@@ -103,34 +127,48 @@ func buildOptions(opts ...Option) loadOptions {
 }
 
 func applyFiles(cfg loadOptions) error {
-	// Pehle saari files ko order me merge karein (e.g., .env phir .env.local),
-	// taaki baad wali file pehli file ko override kar sake jabki real OS env sabse upar rahe.
-	merged := make(map[string]string)
-
-	for _, path := range cfg.files {
-		parsed, err := ParseFile(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) && !cfg.requiredFile {
-				continue
-			}
-			return err
-		}
-
-		for k, v := range parsed {
-			merged[k] = v
-		}
+	merged, err := ParseFiles(WithFile(cfg.files...), func(o *loadOptions) {
+		o.requiredFile = cfg.requiredFile
+	})
+	if err != nil {
+		return err
+	}
+	if len(merged) == 0 {
+		return nil
 	}
 
-	for k, v := range merged {
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	type envBackup struct {
+		key     string
+		prevVal string
+		existed bool
+	}
+	applied := make([]envBackup, 0, len(keys))
+
+	for _, k := range keys {
+		prevVal, existed := os.LookupEnv(k)
 		// Default rule: OS Env > .env files (unless WithOverload() is set).
-		if !cfg.overload {
-			if _, exists := os.LookupEnv(k); exists {
-				continue
-			}
+		if !cfg.overload && existed {
+			continue
 		}
-		if err := os.Setenv(k, v); err != nil {
+		if err := os.Setenv(k, merged[k]); err != nil {
+			// Roll back any keys already updated in this call so OS env is never partially modified.
+			for i := len(applied) - 1; i >= 0; i-- {
+				b := applied[i]
+				if b.existed {
+					_ = os.Setenv(b.key, b.prevVal)
+				} else {
+					_ = os.Unsetenv(b.key)
+				}
+			}
 			return fmt.Errorf("envx: setenv %q: %w", k, err)
 		}
+		applied = append(applied, envBackup{key: k, prevVal: prevVal, existed: existed})
 	}
 	return nil
 }

@@ -16,7 +16,7 @@ var ErrNotFound = errors.New("envx: environment variable not set")
 // EnvValue un saare types ka constraint hai jo Get, GetE, aur Must support karte hain.
 // Note: ~int64 me time.Duration automatically include hota hai kyunki uska underlying type int64 hai.
 type EnvValue interface {
-	~string | ~int | ~int32 | ~int64 | ~uint | ~uint16 | ~uint32 | ~uint64 | ~float32 | ~float64 | ~bool | []string | Secret
+	~string | ~int | ~int32 | ~int64 | ~uint | ~uint16 | ~uint32 | ~uint64 | ~float32 | ~float64 | ~bool | []string | []int | []int64 | []float64 | []bool | Secret
 }
 
 // Get environment variable read karta hai aur type-safe value return karta hai.
@@ -79,8 +79,51 @@ func parseAs[T EnvValue](raw string) (T, error) {
 		return any(v).(T), err
 	case []string:
 		return any(splitCSV(raw)).(T), nil
+	case []int:
+		parts := splitCSV(raw)
+		out := make([]int, 0, len(parts))
+		for _, p := range parts {
+			v, err := strconv.Atoi(p)
+			if err != nil {
+				return zero, err
+			}
+			out = append(out, v)
+		}
+		return any(out).(T), nil
+	case []int64:
+		parts := splitCSV(raw)
+		out := make([]int64, 0, len(parts))
+		for _, p := range parts {
+			v, err := strconv.ParseInt(p, 10, 64)
+			if err != nil {
+				return zero, err
+			}
+			out = append(out, v)
+		}
+		return any(out).(T), nil
+	case []float64:
+		parts := splitCSV(raw)
+		out := make([]float64, 0, len(parts))
+		for _, p := range parts {
+			v, err := strconv.ParseFloat(p, 64)
+			if err != nil {
+				return zero, err
+			}
+			out = append(out, v)
+		}
+		return any(out).(T), nil
+	case []bool:
+		parts := splitCSV(raw)
+		out := make([]bool, 0, len(parts))
+		for _, p := range parts {
+			v, err := strconv.ParseBool(p)
+			if err != nil {
+				return zero, err
+			}
+			out = append(out, v)
+		}
+		return any(out).(T), nil
 	default:
-		// Defined types (e.g. type Mode string, type Port int) ke liye bind.go ka setField reuse karein.
 		var target T
 		if err := setField(reflect.ValueOf(&target).Elem(), raw); err != nil {
 			return zero, err
@@ -91,10 +134,14 @@ func parseAs[T EnvValue](raw string) (T, error) {
 
 // splitCSV comma-separated string ko trimmed []string me convert karta hai.
 func splitCSV(raw string) []string {
+	return splitBy(raw, ",")
+}
+
+func splitBy(raw string, sep string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	parts := strings.Split(raw, ",")
+	parts := strings.Split(raw, sep)
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
 		if trimmed := strings.TrimSpace(p); trimmed != "" {

@@ -16,21 +16,40 @@ var (
 	strSliceType = reflect.TypeOf([]string(nil))
 )
 
+type lookupFunc func(key string) (string, bool)
+
+// BindMap populates target struct pointer fields from an in-memory map without reading or
+// mutating global OS environment variables (ideal for tests and isolated configs).
+func BindMap(target any, values map[string]string, opts ...Option) error {
+	cfg := buildOptions(opts...)
+	return bindStructWithLookup(target, cfg.prefix, func(key string) (string, bool) {
+		if values == nil {
+			return "", false
+		}
+		v, ok := values[key]
+		return v, ok
+	})
+}
+
 // bindStruct target struct pointer ke fields ko environment variables aur defaults se populate karta hai.
 // Saare missing ya invalid fields ki errors ek saath return hoti hain (fail-fast report).
 func bindStruct(target any, prefix string) error {
+	return bindStructWithLookup(target, prefix, os.LookupEnv)
+}
+
+func bindStructWithLookup(target any, prefix string, lookup lookupFunc) error {
 	rv := reflect.ValueOf(target)
 	if rv.Kind() != reflect.Ptr || rv.IsNil() || rv.Elem().Kind() != reflect.Struct {
 		return errors.New("envx: target must be a non-nil pointer to a struct")
 	}
 
 	var errs []error
-	bindValue(rv.Elem(), prefix, &errs)
+	bindValue(rv.Elem(), prefix, lookup, &errs)
 	return errors.Join(errs...)
 }
 
 // bindValue recursively struct aur nested structs ke exported fields bind karta hai.
-func bindValue(sv reflect.Value, prefix string, errs *[]error) {
+func bindValue(sv reflect.Value, prefix string, lookup lookupFunc, errs *[]error) {
 	st := sv.Type()
 
 	for i := 0; i < st.NumField(); i++ {
@@ -45,7 +64,7 @@ func bindValue(sv reflect.Value, prefix string, errs *[]error) {
 		// Nested struct handle karein (Secret ko chhodkar kyunki Secret bhi ek struct hai).
 		if fv.Kind() == reflect.Struct && sf.Type != secretType {
 			subPrefix := prefix + sf.Tag.Get("envPrefix")
-			bindValue(fv, subPrefix, errs)
+			bindValue(fv, subPrefix, lookup, errs)
 			continue
 		}
 
@@ -58,7 +77,7 @@ func bindValue(sv reflect.Value, prefix string, errs *[]error) {
 		}
 
 		fullKey := prefix + envKey
-		raw, exists := os.LookupEnv(fullKey)
+		raw, exists := lookup(fullKey)
 		if !exists || raw == "" {
 			if def, hasDef := sf.Tag.Lookup("default"); hasDef {
 				raw = def
@@ -73,7 +92,8 @@ func bindValue(sv reflect.Value, prefix string, errs *[]error) {
 			continue
 		}
 
-		if err := setField(fv, raw); err != nil {
+		divider := sf.Tag.Get("envDivider")
+		if err := setFieldWithDivider(fv, raw, divider); err != nil {
 			*errs = append(*errs, fmt.Errorf("envx: invalid value for %q (field %s): %w", fullKey, sf.Name, err))
 		}
 	}
@@ -87,6 +107,41 @@ func parseEnvTag(tag string) (string, bool) {
 	key, opts, hasOpts := strings.Cut(tag, ",")
 	required := hasOpts && strings.Contains(opts, "required")
 	return strings.TrimSpace(key), required
+}
+
+func setFieldWithDivider(fv reflect.Value, raw string, divider string) error {
+	if divider == "" {
+		divider = ","
+	}
+
+	if fv.Kind() == reflect.Map && fv.Type().Key().Kind() == reflect.String && fv.Type().Elem().Kind() == reflect.String {
+		m := make(map[string]string)
+		parts := splitBy(raw, divider)
+		for _, p := range parts {
+			k, v, ok := strings.Cut(p, ":")
+			if ok {
+				m[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		fv.Set(reflect.ValueOf(m))
+		return nil
+	}
+
+	if fv.Kind() == reflect.Slice {
+		parts := splitBy(raw, divider)
+		slice := reflect.MakeSlice(fv.Type(), 0, len(parts))
+		for _, p := range parts {
+			elem := reflect.New(fv.Type().Elem()).Elem()
+			if err := setField(elem, p); err != nil {
+				return err
+			}
+			slice = reflect.Append(slice, elem)
+		}
+		fv.Set(slice)
+		return nil
+	}
+
+	return setField(fv, raw)
 }
 
 // setField string value ko reflect.Value ke exact type me convert karke assign karta hai.
