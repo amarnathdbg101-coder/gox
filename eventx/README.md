@@ -1,51 +1,76 @@
-# eventx
+# `eventx` — In-Process Event Bus & HMAC-Signed Webhooks
 
-Zero-dependency in-process event bus and HMAC-signed webhook delivery engine for Go (`github.com/amarnathdbg101-coder/gox/eventx`).
+A zero-dependency in-process event bus and HMAC-signed webhook delivery engine for Go (`github.com/amarnathdbg101-coder/gox/eventx`).
 
-## Features & Highlights
+---
 
-- **In-Process Event Bus (`Bus`):** Exact topics (`"order.paid"`), wildcards (`"order.*"`, `"*"`), `O(1)` `Unsubscribe`, and bounded async worker pools with `Close(ctx)`.
-- **One-Time Handlers (`Once`):** `bus.Once("order.paid", fn)` executes handler once on the next event and unsubscribes automatically.
-- **Multi-Topic Subscriptions (`SubscribeMulti`):** `bus.SubscribeMulti([]string{"user.created", "user.updated"}, fn)`.
-- **Batch Publishing (`PublishBatch`):** `bus.PublishBatch(ctx, ev1, ev2)` dispatches multiple events sequentially and joins handler errors.
-- **Incoming Webhook HTTP Middleware (`VerifyWebhookMiddleware`):** 1-line HTTP middleware that verifies incoming `X-Event-Signature` HMAC signatures and rewinds `r.Body`.
-- **Replay-Protected Webhook Signing (`SignWebhook`, `VerifyWebhook`):** Generates and verifies `t=<unix>,v1=<hex>` HMAC-SHA256 headers in constant time with configurable replay window tolerance.
-- **Reliable `WebhookDispatcher`:** Retries transient `5xx`, `429`, and network errors with jittered exponential backoff while fast-failing non-429 `4xx` client errors.
+## 🚀 Complete Feature & Method Reference
 
-## Quick Start
-
-### 1. In-Process Event Bus (`Once`, `SubscribeMulti`, `PublishBatch`)
-
+### 1. In-Process Event Bus (`Bus`)
 ```go
-bus := eventx.NewBus(eventx.WithAsyncWorkers(4))
+bus := eventx.NewBus(
+	eventx.WithAsyncWorkers(4),
+	eventx.WithAsyncQueueSize(1024),
+	eventx.WithAsyncErrorHandler(func(ev eventx.Event, err error) {
+		log.Println("Async error:", err)
+	}),
+)
 defer bus.Close(context.Background())
 
-// Subscribes across multiple topics
-bus.SubscribeMulti([]string{"order.paid", "order.refunded"}, handler)
-
-// One-time execution handler
-bus.Once("order.paid", func(ctx context.Context, ev eventx.Event) error {
-    log.Println("First order paid!")
-    return nil
+// Exact topic or wildcard subscription ("order.*", "*")
+subID, _ := bus.Subscribe("order.*", func(ctx context.Context, ev eventx.Event) error {
+	return nil
 })
 
-// Publish multiple events in batch
-_ = bus.PublishBatch(ctx,
-    eventx.Event{Topic: "order.paid", Payload: 101},
-    eventx.Event{Topic: "order.paid", Payload: 102},
+// Multi-topic subscription
+bus.SubscribeMulti([]string{"order.paid", "order.refunded"}, handler)
+
+// One-time subscription (automatically unsubscribes after 1st event)
+bus.Once("system.boot", func(ctx context.Context, ev eventx.Event) error {
+	return nil
+})
+
+// Synchronous publish
+_ = bus.Publish(ctx, "order.paid", payload)
+
+// Asynchronous publish via worker pool
+_ = bus.PublishAsync(ctx, "order.paid", payload)
+
+// Batch publish
+_ = bus.PublishBatch(ctx, event1, event2)
+
+// O(1) Unsubscribe
+bus.Unsubscribe(subID)
+```
+
+### 2. HMAC-Signed Webhooks & Dispatcher
+```go
+// Outgoing signed webhook delivery with exponential backoff + jitter retries
+dispatcher := eventx.NewWebhookDispatcher(
+	eventx.WithWebhookRetries(4, 100 * time.Millisecond, 5 * time.Second),
 )
+err := dispatcher.Send(ctx, "https://partner.com/hook", []byte(secret), payload)
+
+// Incoming webhook HTTP middleware (verifies X-Event-Signature and rewinds r.Body)
+mux.Handle("POST /webhook", eventx.VerifyWebhookMiddleware(secret, 5 * time.Minute)(handler))
 ```
 
-### 2. Incoming Webhook Verification Middleware
+---
 
-```go
-mux := http.NewServeMux()
-mux.Handle("POST /webhook", eventx.VerifyWebhookMiddleware(secret, 5*time.Minute)(webhookHandler))
-```
+## 📋 API Function & Option Cheat Sheet
 
-### 3. Outgoing Signed Webhook Delivery
-
-```go
-dispatcher := eventx.NewWebhookDispatcher()
-err := dispatcher.Send(ctx, "https://partner.example.com/hook", []byte(secret), map[string]any{"event": "order.paid"})
-```
+| Function / Option | Description |
+| :--- | :--- |
+| `eventx.NewBus(opts...)` | Creates in-process event bus |
+| `Bus.Subscribe(pattern, fn)` | Registers handler for exact topic or wildcard (`*`, `order.*`) |
+| `Bus.SubscribeMulti(patterns, fn)` | Registers handler for multiple topic patterns |
+| `Bus.Once(pattern, fn)` | Registers one-time handler that auto-unsubscribes |
+| `Bus.Unsubscribe(subID)` | O(1) removal of subscription |
+| `Bus.Publish(ctx, topic, payload)` | Synchronous broadcast to matching subscribers |
+| `Bus.PublishAsync(ctx, topic, payload)` | Asynchronous dispatch via worker pool |
+| `Bus.PublishBatch(ctx, events...)` | Batch publish multiple events |
+| `Bus.Close(ctx)` | Gracefully drains async queue and stops workers |
+| `eventx.SignWebhook(secret, payload, now)` | Generates `t=<unix>,v1=<hex>` HMAC signature |
+| `eventx.VerifyWebhook(secret, payload, header, tolerance)` | Verifies webhook signature against replay attack |
+| `eventx.VerifyWebhookMiddleware(secret, tolerance)` | HTTP middleware for verifying incoming webhooks |
+| `eventx.NewWebhookDispatcher(opts...)` | Creates reliable outgoing webhook dispatcher with retries |

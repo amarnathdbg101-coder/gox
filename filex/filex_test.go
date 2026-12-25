@@ -79,6 +79,31 @@ func TestWriteAtomicAndSHA256Reader(t *testing.T) {
 	}
 }
 
+func TestEnsureDirAndCopyFile(t *testing.T) {
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "nested", "folder")
+	if err := EnsureDir(subDir); err != nil {
+		t.Fatalf("EnsureDir failed: %v", err)
+	}
+
+	src := filepath.Join(dir, "src.txt")
+	dst := filepath.Join(subDir, "dst.txt")
+	payload := []byte("copy test")
+	if err := os.WriteFile(src, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := CopyFile(src, dst)
+	if err != nil || n != int64(len(payload)) {
+		t.Fatalf("CopyFile failed: n=%d err=%v", n, err)
+	}
+
+	readBack, _ := os.ReadFile(dst)
+	if !bytes.Equal(readBack, payload) {
+		t.Fatal("CopyFile content mismatch")
+	}
+}
+
 func BenchmarkSanitizeFilename(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = SanitizeFilename("2026 Semester #1 Notes (Final)!!.PDF")

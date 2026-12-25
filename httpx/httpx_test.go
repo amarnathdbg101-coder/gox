@@ -94,6 +94,24 @@ func TestDecodeJSONSecurity(t *testing.T) {
 	}
 }
 
+func TestBindJSONAndGetIntoPostInto(t *testing.T) {
+	type item struct {
+		Name string `json:"name"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := BindJSON[item](r, 1024)
+		WriteJSON(w, http.StatusOK, item{Name: "echo: " + body.Name})
+	}))
+	defer srv.Close()
+
+	var out item
+	err := PostInto(srv.URL, item{Name: "gox"}, &out)
+	if err != nil || out.Name != "echo: gox" {
+		t.Fatalf("PostInto failed: out=%+v err=%v", out, err)
+	}
+}
+
 func TestHTTPErrorAndRestHelpers(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -236,7 +254,7 @@ func TestAuditRequestIDAndRetryAfter(t *testing.T) {
 		t.Fatalf("expected sanitized request ID, got %q", captured)
 	}
 
-	// Retry-After cap & HTTP-date parsing
+// Retry-After cap & HTTP-date parsing
 	if d := parseRetryAfter("999999"); d != 60*time.Second {
 		t.Errorf("expected Retry-After capped at 60s, got %v", d)
 	}

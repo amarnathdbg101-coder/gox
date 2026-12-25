@@ -109,6 +109,28 @@ func (idx *Index[T]) Len() int {
 	return len(idx.docs)
 }
 
+// Get retrieves an indexed document by its ID.
+func (idx *Index[T]) Get(id string) (Document[T], bool) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	entry, ok := idx.docs[id]
+	if !ok {
+		var zero Document[T]
+		return zero, false
+	}
+	return entry.doc, true
+}
+
+// Clear removes all indexed documents, inverted index entries, and prefix trie nodes.
+func (idx *Index[T]) Clear() {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	idx.docs = make(map[string]*indexedDoc[T])
+	idx.inverted = make(map[string]map[string]int)
+	idx.root = &trieNode{children: make(map[rune]*trieNode), docIDs: make(map[string]struct{})}
+	idx.totalLen = 0
+}
+
 type searchConfig struct {
 	limit    int
 	maxEdits int

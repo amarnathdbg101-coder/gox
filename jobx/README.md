@@ -1,58 +1,52 @@
-# jobx
+# ⚙️ `jobx` — High-Performance Background Job Queue
 
-Zero-dependency, high-throughput in-process background job queue for Go (`github.com/amarnathdbg101-coder/gox/jobx`).
+A zero-dependency, in-process **priority and delayed background job engine** for Go featuring exponential backoff retries, idempotency deduplication, and dead-letter queues (`github.com/amarnathdbg101-coder/gox/jobx`).
 
-## Features & Highlights
+---
 
-- **Zero External Dependencies:** Built purely on standard Go concurrency primitives (`sync`, `sync/atomic`, `container/heap`, `context`).
-- **Inline Tasks (`EnqueueFunc`):** Submit ad-hoc closure functions directly without manually registering job handlers.
-- **Atomic Bulk Enqueue (`EnqueueBatch`):** Submit multiple jobs under a single lock acquisition with $O(N)$ efficiency.
-- **Job Cancellation (`Cancel`):** Cancel and remove pending or delayed jobs by ID before execution.
-- **Recurring Jobs (`Every`):** Schedule background jobs to repeat at fixed intervals (`q.Every(1*time.Minute, job)`).
-- **Dual `O(log N)` Min-Heaps:** Priority-based ready queue (highest priority first, then FIFO) and event-driven delayed queue (wakes up via single `time.Timer`, zero busy polling).
-- **Exponential Backoff + Jitter:** Retries failed jobs with full jitter (`[backoff/2, backoff]`) to protect downstream APIs from thundering herds.
-- **Idempotency Deduplication:** Optional `IdempotencyKey` + `IdempotencyTTL` rejects duplicate submissions with `ErrDuplicateJob`.
-- **Bounded Dead Letter Queue (DLQ):** Failed jobs exhausting retries move to a ring buffer with `DeadLetters()` inspection and `ReplayDLQ(id)`.
-- **Panic Recovery & Graceful Shutdown:** Safe panic recovery (`PanicError`) and `Shutdown(ctx)` request draining.
+## 💻 Quick Start Guide
 
-## Quick Start
-
-### 1. Basic Queue Setup & Inline Tasks
-
+### 1. Inline Background Tasks (`EnqueueFunc`)
 ```go
-q := jobx.NewQueue(
-    jobx.WithWorkers(4),
-    jobx.WithQueueCapacity(2048),
-    jobx.WithBackoff(100*time.Millisecond, 10*time.Second),
-)
+// 1. Initialize queue with 4 worker goroutines
+q := jobx.NewQueue(jobx.WithWorkers(4))
 q.Start()
 defer q.Shutdown(context.Background())
 
-// Enqueue an inline closure function directly
-q.EnqueueFunc(func(ctx context.Context) error {
-    return sendWelcomeEmail("student@example.com")
+// 2. Enqueue an ad-hoc background task (non-blocking)
+_, err := q.EnqueueFunc(func(ctx context.Context) error {
+	fmt.Println("Processing background email dispatch...")
+	return nil
 })
 ```
 
-### 2. Priority, Delayed, Batch & Recurring Jobs
-
+### 2. Priority & Delayed Scheduling
 ```go
-// Enqueue batch of jobs
-ids, err := q.EnqueueBatch(
-    jobx.Job{Type: "export_pdf", Priority: 10},
-    jobx.Job{Type: "export_pdf", Priority: 5},
-)
+// Register a custom job type handler
+q.Register("charge_card", func(ctx context.Context, job jobx.Job) error {
+	amount := job.Payload.(float64)
+	return gateway.Charge(amount)
+})
 
-// Cancel a pending job
-q.Cancel(ids[1])
-
-// Recurring job every 5 minutes
-stopCron := q.Every(5*time.Minute, jobx.Job{Type: "cleanup_cache"})
-defer stopCron()
+// Enqueue with Priority and Delay
+_, _ = q.Enqueue(jobx.Job{
+	Type:     "charge_card",
+	Payload:  99.99,
+	Priority: 10, // Higher priority runs first
+	Delay:    5 * time.Minute, // Runs after 5 minutes
+	MaxRetries: 3,
+})
 ```
 
-## Typed Errors
+---
 
-Exposes explicit sentinel errors for `errors.Is`:
-- `ErrQueueClosed`, `ErrQueueFull`, `ErrUnknownJobType`, `ErrDuplicateJob`, `ErrInvalidJob`, `ErrDeadLetterNotFound`
-- `*PanicError` when a job handler panics
+## 📋 API Cheat Sheet
+
+| Function / Method | Description | Example |
+| :--- | :--- | :--- |
+| `jobx.NewQueue(opts...)` | Constructs background queue | `q := jobx.NewQueue(jobx.WithWorkers(8))` |
+| `Queue.Start()` | Launches worker goroutines | `q.Start()` |
+| `Queue.EnqueueFunc(fn)` | Enqueues inline closure | `q.EnqueueFunc(fn)` |
+| `Queue.Enqueue(job)` | Submits structured job | `q.Enqueue(Job{Type: "task", ...})` |
+| `Queue.Cancel(jobID)` | Cancels pending job | `q.Cancel("job-123")` |
+| `Queue.Shutdown(ctx)` | Graceful drain | `q.Shutdown(context.Background())` |

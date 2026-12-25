@@ -71,6 +71,29 @@ func TestVariantsAndLoadJSON(t *testing.T) {
 	}
 }
 
+func TestGetAndAllFlags(t *testing.T) {
+	eng := NewEngine()
+	eng.Set(Flag{Key: "f1", Enabled: true})
+	eng.Set(Flag{Key: "f2", Enabled: false})
+
+	f, ok := eng.Get("f1")
+	if !ok || !f.Enabled {
+		t.Fatal("Get failed")
+	}
+	if _, ok := eng.Get("missing"); ok {
+		t.Fatal("expected missing flag to return false")
+	}
+
+	all := eng.AllFlags()
+	if len(all) != 2 {
+		t.Fatalf("expected 2 flags, got %d", len(all))
+	}
+
+	if !eng.Delete("f1") || eng.Delete("f1") {
+		t.Fatal("Delete failed")
+	}
+}
+
 func BenchmarkFlagEnabled(b *testing.B) {
 	eng := NewEngine()
 	eng.Set(Flag{

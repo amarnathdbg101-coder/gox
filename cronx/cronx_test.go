@@ -135,3 +135,34 @@ func TestAuditCronxEdgeCases(t *testing.T) {
 		t.Fatal("expected duplicate job name error")
 	}
 }
+
+func TestSchedulerRemoveAndTrigger(t *testing.T) {
+	sched := New()
+	var ran atomic.Bool
+	noop := func(ctx context.Context) error {
+		ran.Store(true)
+		return nil
+	}
+
+	if err := sched.Add("job-x", "@every 1h", noop); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sched.Trigger(context.Background(), "job-x"); err != nil {
+		t.Fatalf("Trigger failed: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if !ran.Load() {
+		t.Fatal("expected triggered job to have run")
+	}
+
+	if !sched.Remove("job-x") {
+		t.Fatal("expected Remove to return true for existing job")
+	}
+	if sched.Remove("non-existent") {
+		t.Fatal("expected Remove to return false for non-existent job")
+	}
+	if err := sched.Trigger(context.Background(), "job-x"); err == nil {
+		t.Fatal("expected error when triggering removed job")
+	}
+}

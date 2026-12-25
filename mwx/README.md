@@ -1,41 +1,43 @@
-# `mwx` — Complete, Zero-Dependency Go HTTP Middleware Suite
+# `mwx` — Production HTTP Middleware Suite
 
-A flexible, lightweight, production-grade middleware library for Go's `net/http` and `chi` routers — **zero external dependencies** (`github.com/amarnathdbg101-coder/gox/mwx`).
-
----
-
-## Features & Highlights
-
-- **100% `net/http` & `chi` Compatible:** Standard `func(http.Handler) http.Handler` signatures.
-- **High-Performance Buffer Pooling:** `sync.Pool` for `responseRecorder` and `gzip.Writer` for zero heap allocations under heavy concurrency.
-- **16 Composable Middlewares:**
-  - **Composition:** `Chain`, `Use`, `Conditional`
-  - **Security:** `CORS` (preflight handling), `SecurityHeaders` (OWASP protection), `NoCache()`, `SetHeader()`
-  - **URL Routing & Formatting:** `StripSlashes()` (trailing slash normalization), `Heartbeat("/health")`
-  - **Traffic Control:** `RateLimit` (64-shard Token Bucket with `Retry-After`), `Timeout`, `MaxBodyBytes`
-  - **Auth:** `BasicAuth`, `BearerAuth`, timing-safe `ConstantTimeEqual`
-  - **Observability:** `Recover` (panic shield), `RequestID` (CRLF-safe correlation ID), `Logger` (structured `slog`), `RealIP` (spoofing-safe IP extraction)
-  - **Performance:** `Compress` (pooled gzip)
+A zero-dependency HTTP middleware suite for Go providing security, observability, rate-limiting, CORS, compression, and request tracing (`github.com/amarnathdbg101-coder/gox/mwx`).
 
 ---
 
-## Recommended Production Stack (Outside → Inside)
+## 🚀 Complete Feature & Method Reference
 
 ```go
 handler := mwx.Chain(
 	mux,
-	mwx.Heartbeat("/health"),                         // 1. Fast health check
-	mwx.Recover(mwx.WithRecoverLogger(logger)),       // 2. Outermost panic shield
-	mwx.RequestID(),                                  // 3. Correlation ID (CRLF-safe)
-	mwx.RealIP(mwx.WithTrustedProxies("10.0.0.0/8")), // 4. Spoofing-safe client IP
-	mwx.Logger(mwx.WithLogger(logger)),               // 5. Structured slog (5xx=Error, 4xx=Warn)
-	mwx.StripSlashes(),                               // 6. Trailing slash normalization
-	mwx.NoCache(),                                    // 7. Disable browser/CDN caching on API
-	mwx.SecurityHeaders(mwx.WithCSP("default-src 'self'")), // 8. OWASP security headers
-	mwx.CORS(mwx.WithAllowedOrigins("https://app.example.com"), mwx.WithAllowCredentials()), // 9. CORS
-	mwx.RateLimit(mwx.WithRate(50, 100)),             // 10. Token-bucket rate limiter
-	mwx.Timeout(15*time.Second),                      // 11. Per-request context deadline
-	mwx.MaxBodyBytes(1<<20),                          // 12. 1 MB request body cap
-	mwx.Compress(),                                   // 13. Pooled gzip compression
+	mwx.RequestID(),
+	mwx.Logger(logger),
+	mwx.SecurityHeaders(),
+	mwx.NoCache(),
+	mwx.CORS(mwx.WithAllowedOrigins("*")),
+	mwx.Recover(mwx.WithRecoverLogger(logger)),
+	mwx.Timeout(30 * time.Second),
+	mwx.MaxBodyBytes(1 << 20),
 )
 ```
+
+---
+
+## 📋 Complete Middleware Function Reference
+
+| Middleware / Function | Description | Options / Customization |
+| :--- | :--- | :--- |
+| `mwx.Chain(handler, mws...)` | Chains middlewares left-to-right | — |
+| `mwx.RequestID(opts...)` | Assigns unique correlation ID per request | `WithRequestIDHeader`, `WithRequestIDGenerator` |
+| `mwx.Logger(opts...)` | Structured `slog` access logger | `WithLogger`, `WithSkipPaths`, `WithSkipFunc` |
+| `mwx.Recover(opts...)` | Panic recovery returning 500 JSON error | `WithRecoverLogger`, `WithStackTrace`, `WithPanicHandler` |
+| `mwx.SecurityHeaders()` | OWASP security headers (X-Content-Type, X-Frame) | — |
+| `mwx.CORS(opts...)` | Full CORS preflight (OPTIONS) handling | `WithAllowedOrigins`, `WithAllowedMethods`, `WithAllowCredentials` |
+| `mwx.Timeout(d)` | Context deadline request timeout | — |
+| `mwx.MaxBodyBytes(limit)` | Request body size limiter (OOM/DoS protection) | — |
+| `mwx.NoCache()` | Disables browser & proxy caching | — |
+| `mwx.StripSlashes()` | Removes trailing slashes from URL paths | — |
+| `mwx.SetHeader(key, val)` | Injects custom response header | — |
+| `mwx.Heartbeat(endpoint)` | Ultra-fast health check bypassing heavy middlewares | Default: `"/health"` |
+| `mwx.RealIP(opts...)` | Extracts client IP from X-Forwarded-For safely | Trusted proxy filtering |
+| `mwx.RateLimit(rps, burst)` | Token-bucket IP rate limiting | — |
+| `mwx.Compress(level)` | Gzip compression negotiation | Exclude filtering |

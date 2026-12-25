@@ -78,6 +78,25 @@ func (e *Engine) Set(flag Flag) {
 	e.mu.Unlock()
 }
 
+// Get retrieves a Flag definition by key.
+func (e *Engine) Get(key string) (Flag, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	f, ok := e.flags[key]
+	return f, ok
+}
+
+// AllFlags returns a slice of all active Flag definitions.
+func (e *Engine) AllFlags() []Flag {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make([]Flag, 0, len(e.flags))
+	for _, f := range e.flags {
+		out = append(out, f)
+	}
+	return out
+}
+
 // Delete removes a flag by key.
 func (e *Engine) Delete(key string) bool {
 	e.mu.Lock()

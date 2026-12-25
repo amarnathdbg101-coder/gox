@@ -39,6 +39,25 @@ func TestSearchAutocompleteAndFuzzy(t *testing.T) {
 	}
 }
 
+func TestGetAndClear(t *testing.T) {
+	idx := NewIndex[int]()
+	idx.Upsert(Document[int]{ID: "doc-1", Text: "Go Programming", Data: 100})
+
+	doc, ok := idx.Get("doc-1")
+	if !ok || doc.Data != 100 {
+		t.Fatal("Get failed")
+	}
+
+	if _, ok := idx.Get("missing"); ok {
+		t.Fatal("expected missing doc to return false")
+	}
+
+	idx.Clear()
+	if idx.Len() != 0 {
+		t.Fatal("Clear failed")
+	}
+}
+
 func TestEditDistance(t *testing.T) {
 	if d := EditDistance("kitten", "sitting"); d != 3 {
 		t.Fatalf("EditDistance(kitten, sitting) = %d, want 3", d)

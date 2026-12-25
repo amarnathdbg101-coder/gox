@@ -165,6 +165,54 @@ func (s *Scheduler) Add(name, spec string, fn func(context.Context) error, opts 
 	return nil
 }
 
+// Remove removes a scheduled job by its name. Returns true if found and removed.
+func (s *Scheduler) Remove(name string) bool {
+	if name == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	found := false
+	newJobs := make(jobHeap, 0, len(s.jobs))
+	for _, j := range s.jobs {
+		if j.name == name {
+			found = true
+		} else {
+			newJobs = append(newJobs, j)
+		}
+	}
+	if found {
+		s.jobs = newJobs
+		heap.Init(&s.jobs)
+		delete(s.jobNames, name)
+		s.notify()
+	}
+	return found
+}
+
+// Trigger immediately dispatches a registered job on-demand.
+func (s *Scheduler) Trigger(ctx context.Context, name string) error {
+	if name == "" {
+		return errors.New("cronx: job name cannot be empty")
+	}
+	s.mu.Lock()
+	var target *scheduledJob
+	for _, j := range s.jobs {
+		if j.name == name {
+			target = j
+			break
+		}
+	}
+	s.mu.Unlock()
+
+	if target == nil {
+		return fmt.Errorf("cronx: job %q not found", name)
+	}
+	s.dispatchJob(ctx, target)
+	return nil
+}
+
 // Start scheduler ko background goroutine me start karta hai.
 func (s *Scheduler) Start(ctx context.Context) {
 	if ctx == nil {

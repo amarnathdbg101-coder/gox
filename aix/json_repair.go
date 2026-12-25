@@ -57,8 +57,8 @@ func RepairJSON(raw string) (string, error) {
 	}
 
 	repaired := balanceAndCleanJSON(s)
-	if json.Valid([]byte(repaired)) {
-		return repaired, nil
+	if json.Valid(repaired) {
+		return string(repaired), nil
 	}
 	return "", ErrInvalidJSON
 }
@@ -76,7 +76,7 @@ func UnmarshalRepaired[T any](raw string) (T, error) {
 	return out, nil
 }
 
-func balanceAndCleanJSON(s string) string {
+func balanceAndCleanJSON(s string) []byte {
 	buf := jsonBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	buf.Grow(len(s) + 16)
@@ -150,7 +150,9 @@ func balanceAndCleanJSON(s string) string {
 				stack = stack[:len(stack)-1]
 				buf.WriteByte(c)
 				if len(stack) == 0 {
-					return buf.String()
+					res := make([]byte, buf.Len())
+					copy(res, buf.Bytes())
+					return res
 				}
 			} else {
 				buf.WriteByte(c)
@@ -170,7 +172,9 @@ func balanceAndCleanJSON(s string) string {
 	for i := len(stack) - 1; i >= 0; i-- {
 		buf.WriteByte(stack[i])
 	}
-	return buf.String()
+	res := make([]byte, buf.Len())
+	copy(res, buf.Bytes())
+	return res
 }
 
 func trimTrailingComma(buf *bytes.Buffer) {

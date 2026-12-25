@@ -2,6 +2,8 @@ package filex
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -75,4 +77,39 @@ func UniqueStorageKey(folder, filename string) string {
 		return key
 	}
 	return cleanFolder + "/" + key
+}
+
+// EnsureDir creates a directory and all parent directories with 0755 permissions.
+func EnsureDir(dirPath string) error {
+	if dirPath == "" {
+		return ErrInvalidFilename
+	}
+	return os.MkdirAll(dirPath, 0o755)
+}
+
+// CopyFile copies a file from src to dst atomically.
+func CopyFile(src, dst string) (int64, error) {
+	if src == "" || dst == "" {
+		return 0, ErrInvalidFilename
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return 0, fmt.Errorf("filex: open src: %w", err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("filex: stat src: %w", err)
+	}
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return 0, fmt.Errorf("filex: read src: %w", err)
+	}
+
+	if err := WriteAtomic(dst, data, info.Mode().Perm()); err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
 }

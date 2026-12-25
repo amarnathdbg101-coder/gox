@@ -106,6 +106,106 @@ func ForEach[In any](ctx context.Context, items []In, workers int, fn func(conte
 	return err
 }
 
+// WaitAll runs multiple functions concurrently and waits for all to complete.
+func WaitAll(ctx context.Context, fns ...func(context.Context) error) error {
+	if len(fns) == 0 {
+		return nil
+	}
+	g, _ := NewGroup(ctx)
+	for _, fn := range fns {
+		if fn != nil {
+			g.Go(fn)
+		}
+	}
+	return g.Wait()
+}
+
+// WorkerPool represents a reusable bounded worker pool.
+type WorkerPool struct {
+	tasks chan func(context.Context) error
+	wg    sync.WaitGroup
+	ctx   context.Context
+}
+
+// NewWorkerPool creates and starts a reusable worker pool with n workers and queueSize.
+func NewWorkerPool(ctx context.Context, workers, queueSize int) *WorkerPool {
+	if workers <= 0 {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	if queueSize <= 0 {
+		queueSize = 1024
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	wp := &WorkerPool{
+		tasks: make(chan func(context.Context) error, queueSize),
+		ctx:   ctx,
+	}
+
+	for i := 0; i < workers; i++ {
+		wp.wg.Add(1)
+		go func() {
+			defer wp.wg.Done()
+			for {
+				select {
+				case <-wp.ctx.Done():
+					return
+				case task, ok := <-wp.tasks:
+					if !ok {
+						return
+					}
+					if task != nil {
+						_ = task(wp.ctx)
+					}
+				}
+			}
+		}()
+	}
+	return wp
+}
+
+// Submit submits a task to the worker pool. Returns false if queue is full, pool closed, or context canceled.
+func (wp *WorkerPool) Submit(fn func(context.Context) error) bool {
+	if fn == nil || wp.ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-wp.ctx.Done():
+		return false
+	case wp.tasks <- fn:
+		return true
+	default:
+		return false
+	}
+}
+
+// SubmitContext submits a task to the worker pool, blocking until space is available or ctx is canceled.
+func (wp *WorkerPool) SubmitContext(ctx context.Context, fn func(context.Context) error) error {
+	if fn == nil {
+		return errors.New("concx: task function cannot be nil")
+	}
+	if ctx == nil {
+		ctx = wp.ctx
+	}
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-wp.ctx.Done():
+		return wp.ctx.Err()
+	case wp.tasks <- fn:
+		return nil
+	}
+}
+
+// Close stops the worker pool and waits for active tasks to finish.
+func (wp *WorkerPool) Close() {
+	close(wp.tasks)
+	wp.wg.Wait()
+}
+
 func callSafe[In any, Out any](ctx context.Context, item In, fn func(context.Context, In) (Out, error)) (out Out, err error) {
 	defer func() {
 		if r := recover(); r != nil {

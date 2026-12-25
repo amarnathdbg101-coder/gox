@@ -215,9 +215,33 @@ func Get[T any](url string) (T, error) {
 	return GetJSON[T](context.Background(), DefaultClient, url)
 }
 
+// GetInto fetches JSON from url and decodes directly into out pointer.
+func GetInto[T any](url string, out *T) error {
+	res, err := Get[T](url)
+	if err != nil {
+		return err
+	}
+	if out != nil {
+		*out = res
+	}
+	return nil
+}
+
 // Post sends JSON payload to url using the default hardened client in 1 line.
 func Post[Req any, Res any](url string, payload Req) (Res, error) {
 	return PostJSON[Req, Res](context.Background(), DefaultClient, url, payload)
+}
+
+// PostInto sends payload JSON to url and decodes response directly into out pointer.
+func PostInto[Req any, Res any](url string, payload Req, out *Res) error {
+	res, err := Post[Req, Res](url, payload)
+	if err != nil {
+		return err
+	}
+	if out != nil {
+		*out = res
+	}
+	return nil
 }
 
 // GetJSON URL par GET request bhejkar response JSON ko type T me decode karta hai.

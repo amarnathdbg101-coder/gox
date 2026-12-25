@@ -1,12 +1,21 @@
 package httpx
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"sync"
 )
+
+var jsonBufferPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
 
 // ErrorResponse API errors ka consistent JSON format represent karta hai.
 type ErrorResponse struct {
@@ -53,13 +62,62 @@ func DecodeJSON[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (
 	return dst, nil
 }
 
-// WriteJSON data ko JSON me serialize karke clean status code aur Content-Type ke saath likhta hai.
+// BindJSON request body ko bina http.ResponseWriter ke safe size limit ke sath type T me decode karta hai.
+func BindJSON[T any](r *http.Request, maxBytes int64) (T, error) {
+	var zero T
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20 // Default 1MB
+	}
+	if r == nil || r.Body == nil {
+		return zero, errors.New("httpx: request or body is nil")
+	}
+
+	limited := io.LimitReader(r.Body, maxBytes)
+	dec := json.NewDecoder(limited)
+	dec.DisallowUnknownFields()
+
+	var dst T
+	if err := dec.Decode(&dst); err != nil {
+		var syntaxErr *json.SyntaxError
+		var typeErr *json.UnmarshalTypeError
+
+		switch {
+		case errors.Is(err, io.EOF):
+			return zero, errors.New("request body cannot be empty")
+		case errors.As(err, &syntaxErr):
+			return zero, fmt.Errorf("invalid JSON syntax at byte %d: %w", syntaxErr.Offset, err)
+		case errors.As(err, &typeErr):
+			return zero, fmt.Errorf("invalid JSON type for field %q (expected %s): %w", typeErr.Field, typeErr.Type, err)
+		default:
+			return zero, fmt.Errorf("invalid JSON: %w", err)
+		}
+	}
+	return dst, nil
+}
+
+// WriteJSON data ko zero-allocation sync.Pool buffer se JSON me encode karta hai,
+// Content-Length header set karta hai, aur safe status code ke saath ResponseWriter me likhta hai.
 func WriteJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	if data != nil && status != http.StatusNoContent {
-		_ = json.NewEncoder(w).Encode(data)
+	if data == nil || status == http.StatusNoContent {
+		w.WriteHeader(status)
+		return
 	}
+
+	buf := jsonBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer jsonBufferPool.Put(buf)
+
+	if err := json.NewEncoder(buf).Encode(data); err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"internal server error"}`))
+		return
+	}
+
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
 }
 
 // WriteError consistent JSON error response (`{"error": "..."}`) bhejta hai.

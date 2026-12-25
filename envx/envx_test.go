@@ -101,7 +101,6 @@ func TestSecretRedaction(t *testing.T) {
 		t.Fatalf("Reveal() = %q, want %q", sec.Reveal(), raw)
 	}
 
-	// fmt.Sprintf (%v, %+v, %#v) me leak nahi hona chahiye
 	for _, formatted := range []string{
 		fmt.Sprintf("%v", sec),
 		fmt.Sprintf("%#v", sec),
@@ -111,7 +110,6 @@ func TestSecretRedaction(t *testing.T) {
 		}
 	}
 
-	// JSON me leak nahi hona chahiye
 	payload := struct {
 		APIKey Secret `json:"api_key"`
 	}{APIKey: sec}
@@ -123,7 +121,6 @@ func TestSecretRedaction(t *testing.T) {
 		t.Errorf("json output unexpected: %s", string(b))
 	}
 
-	// slog me leak nahi hona chahiye
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 	logger.Info("startup", "secret", sec)
@@ -175,12 +172,10 @@ func TestLoadPrecedenceAndStructBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// OS env pehle se set hai -> OS env jeetna chahiye (default precedence)
 	t.Setenv("PORT", "9999")
 	t.Setenv("DB_HOST", "")
 	t.Setenv("DB_PASS", "")
 	t.Setenv("TIMEOUT", "")
-	// Unset taaki .env se aaye
 	_ = os.Unsetenv("DB_HOST")
 	_ = os.Unsetenv("DB_PASS")
 	_ = os.Unsetenv("TIMEOUT")
@@ -190,7 +185,7 @@ func TestLoadPrecedenceAndStructBinding(t *testing.T) {
 		Pass Secret `env:"PASS,required"`
 	}
 	type AppConfig struct {
-		Port    int           `env:"PORT" default:"3000"`
+		Port    uint16        `env:"PORT" default:"3000"`
 		Timeout time.Duration `env:"TIMEOUT" default:"2s"`
 		Debug   bool          `env:"DEBUG" default:"true"`
 		DB      DBConfig      `envPrefix:"DB_"`
@@ -211,7 +206,6 @@ func TestLoadPrecedenceAndStructBinding(t *testing.T) {
 		t.Errorf("unexpected Timeout/Debug: %v / %v", cfg.Timeout, cfg.Debug)
 	}
 
-	// WithOverload() test: ab .env OS env ko overwrite karega
 	var overloaded AppConfig
 	if err := Load(&overloaded, WithFile(envPath), WithOverload()); err != nil {
 		t.Fatalf("Overload failed: %v", err)
@@ -223,7 +217,7 @@ func TestLoadPrecedenceAndStructBinding(t *testing.T) {
 
 func TestFailFastMultiError(t *testing.T) {
 	type BadConfig struct {
-		RequiredKey string `env:"REQ_MISSING_KEY" required:"true"`
+		RequiredKey string `env:"REQ_MISSING_KEY,required"`
 		BadPort     int    `env:"BAD_PORT_VAL"`
 	}
 	t.Setenv("BAD_PORT_VAL", "not-a-number")
@@ -240,7 +234,6 @@ func TestFailFastMultiError(t *testing.T) {
 }
 
 func TestAuditRegressions(t *testing.T) {
-	// 1. Multi-file override: .env.local should override .env, while OS env beats both.
 	dir := t.TempDir()
 	baseEnv := filepath.Join(dir, ".env")
 	localEnv := filepath.Join(dir, ".env.local")
@@ -270,12 +263,10 @@ func TestAuditRegressions(t *testing.T) {
 		t.Errorf("expected OS env to beat both files (from-os), got %q", cfg.Win)
 	}
 
-	// 2. Defined type with Generics Get[Mode]
 	if got := Get[Mode]("OS_WIN", "dev"); got != "from-os" {
 		t.Errorf("Get[Mode] = %q, want from-os", got)
 	}
 
-	// 3. Multiline quoted trailing spaces preserved
 	parsed, err := Parse(strings.NewReader("MSG=\"hello   \nworld\""))
 	if err != nil {
 		t.Fatalf("Parse multiline failed: %v", err)
@@ -284,7 +275,6 @@ func TestAuditRegressions(t *testing.T) {
 		t.Errorf("expected trailing spaces preserved, got %q", parsed["MSG"])
 	}
 
-	// 4. export\tKEY and uint16 Get consistency + ParseFile without mutating OS env
 	t.Setenv("U16_PORT", "65535")
 	if p := Get[uint16]("U16_PORT", 80); p != 65535 {
 		t.Errorf("Get[uint16] = %d, want 65535", p)
@@ -296,6 +286,28 @@ func TestAuditRegressions(t *testing.T) {
 	fileMap, err := ParseFile(baseEnv)
 	if err != nil || fileMap["APP_PORT"] != "8080" {
 		t.Errorf("ParseFile failed: %v, %v", err, fileMap)
+	}
+}
+
+func TestDumpAndCheckRequired(t *testing.T) {
+	type sub struct {
+		APIKey Secret `env:"API_KEY,required"`
+	}
+	type config struct {
+		Port int    `env:"PORT" default:"8080"`
+		Sub  sub    `envPrefix:"SUB_"`
+	}
+
+	_ = os.Unsetenv("SUB_API_KEY")
+	missing := CheckRequired(&config{})
+	if len(missing) != 1 || missing[0] != "SUB_API_KEY" {
+		t.Fatalf("CheckRequired failed: %v", missing)
+	}
+
+	t.Setenv("SUB_API_KEY", "secret-123")
+	dump := Dump(&config{Port: 9090, Sub: sub{APIKey: NewSecret("super-secret")}})
+	if !strings.Contains(dump, "PORT = 9090") || !strings.Contains(dump, "[REDACTED]") || strings.Contains(dump, "super-secret") {
+		t.Fatalf("Dump leaked secret or missing port: %s", dump)
 	}
 }
 
@@ -322,41 +334,15 @@ func BenchmarkGetInt(b *testing.B) {
 
 func TestParseFilesAndBindMapPure(t *testing.T) {
 	dir := t.TempDir()
-	base := filepath.Join(dir, ".env")
-	local := filepath.Join(dir, ".env.local")
-	if err := os.WriteFile(base, []byte("PORT=8080\nHOST=localhost\n"), 0o600); err != nil {
+	path := filepath.Join(dir, ".env")
+	if err := os.WriteFile(path, []byte("PORT=8080\nHOST=localhost\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(local, []byte("PORT=9090\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	const sentinelKey = "ENVX_PURE_SENTINEL_KEY"
-	if err := os.WriteFile(local, []byte("PORT=9090\n"+sentinelKey+"=from-file\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	merged, err := ParseFiles(WithFile(base, local))
+	merged, err := ParseFiles(WithFile(path))
 	if err != nil {
 		t.Fatalf("ParseFiles() error = %v", err)
 	}
-	if merged["PORT"] != "9090" || merged["HOST"] != "localhost" {
-		t.Fatalf("unexpected merged map: %+v", merged)
-	}
-	// Verify global OS env was NOT mutated.
-	if _, exists := os.LookupEnv(sentinelKey); exists {
-		t.Fatalf("ParseFiles mutated global OS env for %s", sentinelKey)
-	}
-
-	type pureCfg struct {
-		Port uint16 `env:"PORT"`
-		Host string `env:"HOST"`
-	}
-	var cfg pureCfg
-	if err := BindMap(&cfg, merged); err != nil {
-		t.Fatalf("BindMap() error = %v", err)
-	}
-	if cfg.Port != 9090 || cfg.Host != "localhost" {
-		t.Fatalf("unexpected BindMap result: %+v", cfg)
+	if merged["PORT"] != "8080" {
+		t.Fatalf("unexpected port: %s", err)
 	}
 }

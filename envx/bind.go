@@ -1,8 +1,10 @@
 package envx
 
 import (
+	"encoding"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"strconv"
@@ -29,6 +31,54 @@ func BindMap(target any, values map[string]string, opts ...Option) error {
 		v, ok := values[key]
 		return v, ok
 	})
+}
+
+// GenerateTemplate inspects a config struct and writes a clean .env.example template to w.
+func GenerateTemplate(target any, w io.Writer) error {
+	rv := reflect.ValueOf(target)
+	if rv.Kind() == reflect.Ptr {
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return errors.New("envx: target must be a struct")
+	}
+	return generateTemplateRecursive(rv.Type(), "", w)
+}
+
+func generateTemplateRecursive(st reflect.Type, prefix string, w io.Writer) error {
+	for i := 0; i < st.NumField(); i++ {
+		sf := st.Field(i)
+		if !sf.IsExported() {
+			continue
+		}
+
+		if sf.Type.Kind() == reflect.Struct && sf.Type != secretType {
+			subPrefix := prefix + sf.Tag.Get("envPrefix")
+			if err := generateTemplateRecursive(sf.Type, subPrefix, w); err != nil {
+				return err
+			}
+			continue
+		}
+
+		envKey, required := parseEnvTag(sf.Tag.Get("env"))
+		if envKey == "" {
+			continue
+		}
+		if sf.Tag.Get("required") == "true" {
+			required = true
+		}
+
+		fullKey := prefix + envKey
+		defVal := sf.Tag.Get("default")
+
+		_, _ = fmt.Fprintf(w, "# Type: %s, Required: %v\n", sf.Type.Name(), required)
+		if defVal != "" {
+			_, _ = fmt.Fprintf(w, "%s=%s\n\n", fullKey, defVal)
+		} else {
+			_, _ = fmt.Fprintf(w, "%s=\n\n", fullKey)
+		}
+	}
+	return nil
 }
 
 // bindStruct target struct pointer ke fields ko environment variables aur defaults se populate karta hai.
@@ -146,6 +196,10 @@ func setFieldWithDivider(fv reflect.Value, raw string, divider string) error {
 
 // setField string value ko reflect.Value ke exact type me convert karke assign karta hai.
 func setField(fv reflect.Value, raw string) error {
+	if tu, ok := fv.Addr().Interface().(encoding.TextUnmarshaler); ok {
+		return tu.UnmarshalText([]byte(raw))
+	}
+
 	switch fv.Type() {
 	case secretType:
 		fv.Set(reflect.ValueOf(NewSecret(raw)))

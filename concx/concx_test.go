@@ -238,3 +238,29 @@ func TestAuditConcxEdgeCases(t *testing.T) {
 		t.Fatalf("expected error from panicky hook AND dbClosed=true, got err=%v dbClosed=%v", err, dbClosed)
 	}
 }
+
+func TestWaitAllAndWorkerPool(t *testing.T) {
+	// WaitAll
+	var count atomic.Int32
+	err := WaitAll(context.Background(),
+		func(ctx context.Context) error { count.Add(1); return nil },
+		func(ctx context.Context) error { count.Add(1); return nil },
+	)
+	if err != nil || count.Load() != 2 {
+		t.Fatalf("WaitAll failed: err=%v count=%d", err, count.Load())
+	}
+
+	// WorkerPool
+	wp := NewWorkerPool(context.Background(), 2, 10)
+	var processed atomic.Int32
+	for i := 0; i < 5; i++ {
+		wp.Submit(func(ctx context.Context) error {
+			processed.Add(1)
+			return nil
+		})
+	}
+	wp.Close()
+	if processed.Load() != 5 {
+		t.Fatalf("WorkerPool processed=%d, want 5", processed.Load())
+	}
+}

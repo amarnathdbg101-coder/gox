@@ -345,3 +345,21 @@ func TestErrorHelpersAndNilPoolStats(t *testing.T) {
 		t.Error("expected error when WithAdvisoryLock callback is nil")
 	}
 }
+
+func TestHealthCheckAndExplain(t *testing.T) {
+	db, _ := openMockDB(t, nil)
+	defer func() { _ = db.Close() }()
+
+	health, err := HealthCheck(context.Background(), db)
+	if err != nil || health.Status != "up" {
+		t.Fatalf("HealthCheck failed: status=%s err=%v", health.Status, err)
+	}
+
+	plan, err := Explain(context.Background(), db, "SELECT * FROM users")
+	if err != nil {
+		t.Fatalf("Explain failed: err=%v", err)
+	}
+	if len(plan) == 0 {
+		t.Fatal("expected non-empty explain plan")
+	}
+}

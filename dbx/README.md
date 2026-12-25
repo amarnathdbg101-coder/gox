@@ -1,58 +1,76 @@
 # `dbx` — Lightweight PostgreSQL Helpers for `database/sql`
 
-A zero-dependency Go package that makes Go's standard `database/sql` safe and easy to use with PostgreSQL — **without replacing your raw SQL** (`github.com/amarnathdbg101-coder/gox/dbx`).
+A zero-dependency Go package that makes Go's standard `database/sql` safe, robust, and ergonomic with PostgreSQL — without replacing your raw SQL (`github.com/amarnathdbg101-coder/gox/dbx`).
 
 ---
 
-## Features & Highlights
+## 🚀 Complete Feature & Method Reference
 
-- **100% Raw SQL Control:** No ORM, no query builder.
-- **Generic Query Helpers (`QueryOne[T]`, `QueryAll[T]`, `Exec`):** 1-line query and row scanning for primitive types (`int`, `string`, `time.Time`, etc.) and rows affected.
-- **Fail-Fast Pool Setup (`Connect` / `ConfigurePool`):** Configures safe pool limits (`25` max open, `5` idle, `1h` lifetime, `15m` idle timeout) and pings immediately.
-- **Panic-Safe Transactions (`WithTx`):** Automatic commit on `nil`, automatic rollback on error or panic, plus optional retry (`WithRetry`) on transient `40001` / `40P01` errors with jitter.
-- **Advisory Locks (`WithAdvisoryLock` / `TryAdvisoryLock`):** Transaction-scoped `pg_advisory_xact_lock` with 64-bit FNV-1a hashed keys.
-- **Unified `Querier` Interface:** Write repository functions once and run them on both `*sql.DB` and `*sql.Tx`.
-- **Raw SQL Migrator (`Migrate` & `PendingMigrations`):** Runs `.sql` files from `embed.FS` / `fs.FS` in sorted order inside an advisory lock and inspects unapplied files with `PendingMigrations`.
-- **Error Classification Helpers:** `IsNotFound`, `IsUniqueViolation`, `IsForeignKeyViolation`, `IsConnectionError`, and `IsTimeout`.
-
----
-
-## Quick Start
-
-### 1. Connection & Generic Query Helpers
-
+### 1. Connection & Fail-Safe Pooling (`Connect`)
 ```go
-db, err := dbx.Connect(ctx, "pgx", dsn)
+db, err := dbx.Connect(ctx, "pgx", dsn,
+	dbx.WithMaxOpenConns(25),
+	dbx.WithMaxIdleConns(5),
+	dbx.WithConnMaxLifetime(1 * time.Hour),
+	dbx.WithConnMaxIdleTime(15 * time.Minute),
+	dbx.WithPingTimeout(5 * time.Second),
+)
 defer db.Close()
 
-// 1-line query single value
-email, err := dbx.QueryOne[string](ctx, db, "SELECT email FROM users WHERE id = $1", 42)
-
-// 1-line query slice of values
-userIDs, err := dbx.QueryAll[int64](ctx, db, "SELECT id FROM users WHERE active = $1", true)
-
-// 1-line exec returning rowsAffected
-count, err := dbx.Exec(ctx, db, "DELETE FROM sessions WHERE expired_at < NOW()")
+stats := dbx.PoolStats(db)
 ```
 
-### 2. Panic-Safe Transactions + Advisory Locks
-
+### 2. Unified Querier & Generic Query Helpers (`Querier`, `QueryOne`, `QueryAll`, `Exec`)
 ```go
-err := dbx.WithAdvisoryLock(ctx, db, "payout:user:42", func(tx *sql.Tx) error {
-	// Transaction-scoped lock automatically released on commit/rollback
-	return processPayout(ctx, tx, 42)
+// Write repository functions once using Querier interface (works on both *sql.DB and *sql.Tx)
+func GetUser(ctx context.Context, q dbx.Querier, id int64) (string, error) {
+	return dbx.QueryOne[string](ctx, q, "SELECT email FROM users WHERE id = $1", id)
+}
+
+// Query all matching rows into slice []T
+ids, err := dbx.QueryAll[int64](ctx, db, "SELECT id FROM users WHERE active = $1", true)
+
+// 1-line Exec returning rowsAffected
+rowsAffected, err := dbx.Exec(ctx, db, "DELETE FROM sessions WHERE expired_at < NOW()")
+```
+
+### 3. Panic-Safe Transactions & Retry (`WithTx`, `WithRetry`)
+```go
+err := dbx.WithTx(ctx, db, func(tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "UPDATE accounts SET balance = balance - 100 WHERE id = 1")
+	return err
+}, dbx.WithIsolation(sql.LevelSerializable), dbx.WithReadOnly(), dbx.WithRetry(3))
+```
+
+### 4. Advisory Locks & Migrations (`WithAdvisoryLock`, `Migrate`, `PendingMigrations`)
+```go
+// Prevent race conditions / double crons
+err := dbx.WithAdvisoryLock(ctx, db, "billing:user:42", func(tx *sql.Tx) error {
+	return nil
 })
-```
 
-### 3. Migrations & Pending Inspection
-
-```go
-//go:embed migrations/*.sql
-var migrationsFS embed.FS
-
-// Inspect pending migration files
+// Check unapplied migration files
 pending, err := dbx.PendingMigrations(ctx, db, migrationsFS, "migrations")
 
-// Apply raw SQL migrations
+// Run raw SQL migrations inside advisory lock
 err = dbx.Migrate(ctx, db, migrationsFS, "migrations")
 ```
+
+---
+
+## 📋 API Function & Option Cheat Sheet
+
+| Function / Option | Description |
+| :--- | :--- |
+| `dbx.Connect(ctx, driver, dsn, opts...)` | Opens DB pool and pings immediately (fail-fast) |
+| `dbx.ConfigurePool(db, opts...)` | Applies safe pool limits to existing `*sql.DB` |
+| `dbx.PoolStats(db)` | Returns current connection pool statistics |
+| `dbx.QueryOne[T](ctx, q, sql, args...)` | Queries and scans single row into `T` |
+| `dbx.QueryAll[T](ctx, q, sql, args...)` | Queries and scans rows into `[]T` |
+| `dbx.Exec(ctx, q, sql, args...)` | Executes query and returns `rowsAffected` int64 |
+| `dbx.WithTx(ctx, db, fn, opts...)` | Panic-safe transaction with commit/rollback |
+| `dbx.WithAdvisoryLock(ctx, db, key, fn, opts...)` | Transaction-scoped blocking advisory lock |
+| `dbx.TryAdvisoryLock(ctx, db, key, fn, opts...)` | Non-blocking advisory lock returning `(acquired, err)` |
+| `dbx.Migrate(ctx, db, fsys, dir)` | Runs sorted `.sql` migrations inside advisory lock |
+| `dbx.PendingMigrations(ctx, db, fsys, dir)` | Lists unapplied migration file names |
+| Error Helpers | `IsNotFound(err)`, `IsUniqueViolation(err)`, `IsForeignKeyViolation(err)`, `IsConnectionError(err)`, `IsTimeout(err)` |

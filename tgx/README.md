@@ -1,62 +1,49 @@
-# `tgx` — Lightweight, Rate-Paced Telegram Bot API Client
+# `tgx` — High-Performance Telegram Bot API Client
 
-A zero-external-dependency Telegram Bot API client built on `httpx` and `botx`.  
-Supports **Long-Polling**, **Secure Webhooks**, **Inline Keyboards**, **PDF/Photo Uploads**, and **Automatic Rate Pacing**.
-
----
-
-## The Problem
-
-1. **Telegram `429` Bans:** Telegram limits bots to ~30 messages/sec globally and ~1 message/sec per chat. Naive broadcast loops get rate-limited or banned.
-2. **Webhook Spoofing:** Without verifying `X-Telegram-Bot-Api-Secret-Token` in constant time, anyone can send fake updates to your webhook URL.
-3. **HTML Breakage:** Unescaped `<`, `>`, `&` in usernames break `parse_mode=HTML` messages.
-
-## The Solution
-
-- **Automatic Rate Pacer:** Respects global (~25 msg/s) and per-chat (~1 msg/s) limits automatically, plus auto-retries `429 retry_after`.
-- **Secure Webhook (`WebhookHandler`):** Constant-time (`crypto/subtle`) secret verification + `1MB` body limit.
-- **Long-Polling (`Poll`):** Graceful `getUpdates` loop with offset tracking.
-- **Seamless `botx` + `autox` Integration:** `SendDocument` uploads `autox.HTMLToPDF` bytes directly in memory (no temp files!), `SendDocumentID` / `SendVideoID` deliver cached Telegram files at zero bandwidth, and `CreateInviteLink` creates single-use private channel links with `WithProtectContent()`.
+A zero-dependency, rate-paced Telegram Bot API client for Go featuring robust rate-limiting (`429 FLOOD_WAIT` auto-handling), multipart media streaming, and anti-piracy invite link generators (`github.com/amarnathdbg101-coder/gox/tgx`).
 
 ---
 
-## Quick Start (Complete Working Telegram Bot)
+## 🚀 Complete Feature & Method Reference
 
 ```go
-package main
-
-import (
-	"context"
-	"os/signal"
-	"syscall"
-
-	"github.com/amarnathdbg101-coder/gox/botx"
-	"github.com/amarnathdbg101-coder/gox/envx"
-	"github.com/amarnathdbg101-coder/gox/tgx"
+tg, err := tgx.New(botToken,
+	tgx.WithBaseURL("https://api.telegram.org"),
+	tgx.WithRatePacer(25, time.Second),
 )
 
-func main() {
-	_ = envx.LoadFile()
-	token := envx.Must[envx.Secret]("TELEGRAM_BOT_TOKEN")
+// 1. Send text message with HTML parsing and inline keyboard
+msgID, err := tg.SendMessage(ctx, chatID, "<b>Hello Student!</b>", tgx.WithHTML())
 
-	tg, _ := tgx.New(token.Reveal())
-	bot := botx.New()
+// 2. Stream local video file with duration, dimensions, and thumbnail
+msgID, err := tg.SendVideoFile(ctx, channelID, "video.mp4", "thumb.jpg", 120, 1280, 720, "Lesson 1")
 
-	bot.Use(botx.Recover(nil), botx.Deduplicate(0), botx.RateLimit(2, 5))
+// 3. Send photo / document
+tg.SendPhotoFile(ctx, chatID, "photo.jpg", "caption")
+tg.SendDocumentFile(ctx, chatID, "notes.pdf", "Study Notes")
 
-	bot.Command("start", func(ctx context.Context, c *botx.Ctx) error {
-		kb := tgx.Keyboard(tgx.Row(tgx.Btn("Get Help", "help:main")))
-		_, err := tg.SendMessage(ctx, c.Update.ChatID,
-			"Hello <b>"+tgx.EscapeHTML(c.Update.Username)+"</b>!",
-			tgx.WithHTML(), tgx.WithKeyboard(kb),
-		)
-		return err
-	})
+// 4. Instant send via file_id (zero server bandwidth!)
+tg.SendVideoID(ctx, chatID, "BAACAgUAAxkBAA...")
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	// Start Long-Polling (or use tg.WebhookHandler(bot, secret) with httpx.NewServer!)
-	_ = tg.Poll(ctx, bot)
-}
+// 5. Anti-Piracy Join Request Links (users cannot share link without bot approval)
+link, err := tg.CreateJoinRequestLink(ctx, channelID, time.Now().Add(24*time.Hour), "Batch 1")
+tg.ApproveJoinRequest(ctx, channelID, userID)
+tg.DeclineJoinRequest(ctx, channelID, userID)
 ```
+
+---
+
+## 📋 API Function & Option Cheat Sheet
+
+| Function / Option | Description |
+| :--- | :--- |
+| `tgx.New(token, opts...)` | Creates rate-paced Telegram Bot client |
+| `WithRatePacer(rps, interval)` | Customizes global RPS and per-chat pacing |
+| `SendMessage(ctx, chatID, text, opts...)` | Sends text message returning message ID |
+| `EditMessage(ctx, chatID, msgID, text, opts...)` | Edits existing bot message |
+| `SendVideoFile(ctx, chatID, path, thumb, dur, w, h, caption)` | Streams local video file with thumbnail & metadata |
+| `SendDocumentFile(ctx, chatID, path, caption)` | Streams local document/PDF file |
+| `SendPhotoFile(ctx, chatID, path, caption)` | Streams local photo/image |
+| `SendVideoID` / `SendDocumentID` / `SendPhotoID` | Sends media instantly using cached Telegram `file_id` |
+| `CreateInviteLink` / `CreateJoinRequestLink` | Generates secure channel invite links |
+| `ApproveJoinRequest` / `DeclineJoinRequest` | Approves or declines channel join requests |
