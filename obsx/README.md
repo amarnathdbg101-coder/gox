@@ -1,39 +1,68 @@
-# obsx
+# `obsx` — Lightweight Telemetry, Percentile Metrics & Redacting Logger
 
-Zero-dependency lightweight observability, sliding-window percentile metrics, and secret-redacting structured logging for Go (`github.com/amarnathdbg101-coder/gox/obsx`).
+A zero-dependency observability library for Go featuring **lock-free counters and gauges**, a **ring-buffer sliding-window histogram** ($p50, p95, p99$), **Prometheus text exposition**, and a **secret-redacting `slog.Logger`** (`github.com/amarnathdbg101-coder/gox/obsx`).
 
-## The Problem
+---
 
-Production Go services need latency percentiles (`p50`, `p95`, `p99`), counters/gauges, a `/metrics` endpoint, and safe structured logs—without pulling heavy telemetry SDKs or accidentally leaking API keys, JWTs, or passwords into log files.
+## 🚀 Complete Feature & Method Reference
 
-## How `obsx` Solves It
-
-- **Lock-Free Counters & Gauges (`Counter`, `Gauge`):** Atomic `int64` operations with zero lock contention.
-- **Ring-Buffer Sliding-Window `Histogram`:** Fixed-memory `O(1)` circular buffer that computes `Min`, `Max`, `Avg`, `P50`, `P95`, `P99` without unbounded slice growth.
-- **Prometheus Text Exposition (`WritePrometheus`):** Exposes `/metrics` in standard Prometheus text format with zero external dependencies.
-- **Secret-Redacting `slog.Logger` (`NewRedactingLogger`):** Automatically masks `password`, `token`, `secret`, `api_key`, `authorization`, `cookie`, `jwt`, `Bearer ...`, and custom sensitive keys with `[REDACTED]`.
-
-## Quick Start
-
+### 1. Lock-Free Metrics & Histogram (`Counter`, `Gauge`, `Histogram`)
 ```go
 reg := obsx.NewRegistry()
-reqs := reg.Counter("http_requests_total")
-lat := reg.Histogram("http_duration_ms")
 
-func handle(w http.ResponseWriter, r *http.Request) {
-    reqs.Inc()
-    defer obsx.Track(lat)()
-    // ...
-}
+// Lock-free atomic counter & gauge
+reqCounter := reg.Counter("http_requests_total")
+activeGauge := reg.Gauge("active_connections")
 
-// Expose /metrics
-http.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
-    w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-    _ = reg.WritePrometheus(w)
-})
+reqCounter.Inc()
+activeGauge.Set(42)
 
-// Secret-safe structured logger
-logger := obsx.NewRedactingLogger(os.Stdout, obsx.WithSensitiveKeys("utr"))
-logger.Info("auth", slog.String("token", "secret-jwt"), slog.String("user", "u1"))
-// Output masks token -> "[REDACTED]"
+// Ring-buffer sliding-window histogram (p50, p95, p99 percentiles)
+durationHisto := reg.Histogram("http_request_duration_ms")
+durationHisto.Observe(45.2)
+
+// Automatic timing helper
+defer obsx.Track(durationHisto)()
 ```
+
+### 2. Prometheus Exposition Endpoint (`WritePrometheus`)
+```go
+// Expose /metrics endpoint in Prometheus text format (0 dependencies)
+http.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_ = reg.WritePrometheus(w)
+})
+```
+
+### 3. Leak-Proof Structured Logging (`NewRedactingLogger`)
+```go
+// Automatically redacts passwords, tokens, API keys, JWTs, and bearer headers
+logger := obsx.NewRedactingLogger(os.Stdout,
+	obsx.WithSensitiveKeys("utr", "ssn"),
+)
+
+logger.Info("user login",
+	slog.String("user", "amarnath"),
+	slog.String("token", "secret-bearer-jwt-token"), // Output: "[REDACTED]"
+	slog.String("password", "p@ssword123"),          // Output: "[REDACTED]"
+)
+```
+
+---
+
+## 📋 API Function & Option Cheat Sheet
+
+| Function / Method | Description |
+| :--- | :--- |
+| `obsx.NewRegistry()` | Constructs a thread-safe metrics registry |
+| `Registry.Counter(name)` | Retrieves or creates a lock-free atomic `Counter` |
+| `Registry.Gauge(name)` | Retrieves or creates a lock-free atomic `Gauge` |
+| `Registry.Histogram(name, opts...)` | Retrieves or creates a ring-buffer `Histogram` |
+| `Registry.WritePrometheus(w)` | Serializes metrics into Prometheus text format |
+| `Counter.Inc()` / `Counter.Add(n)` | Increments atomic counter value |
+| `Gauge.Set(n)` / `Gauge.Inc()` | Sets or modifies gauge value |
+| `Histogram.Observe(val)` | Records sample value into sliding window histogram |
+| `Histogram.Percentile(p)` | Calculates percentile value ($p50, p95, p99$) |
+| `obsx.Track(histogram)` | Returns `func()` timer that records elapsed duration on `defer` |
+| `obsx.NewRedactingLogger(w, opts...)` | Constructs a secret-redacting `slog.Logger` |
+| `obsx.WithSensitiveKeys(keys...)` | Adds custom field names to secret redaction list |
