@@ -118,7 +118,7 @@ func CORS(opts ...CORSOption) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
-			if origin == "" {
+			if origin == "" && !allowAll {
 				next.ServeHTTP(w, r)
 				return
 			}
