@@ -130,7 +130,7 @@ func (s *S3Storage) PutBytes(ctx context.Context, key string, data []byte, opts 
 }
 
 func (s *S3Storage) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	resp, err := s.signAndDo(context.Background(), http.MethodGet, key, nil, "")
+	resp, err := s.signAndDo(ctx, http.MethodGet, key, nil, "")
 	if err != nil {
 		return nil, fmt.Errorf("storagex s3 get failed: %w", err)
 	}
@@ -151,7 +151,7 @@ func (s *S3Storage) GetBytes(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (s *S3Storage) Delete(ctx context.Context, key string) error {
-	resp, err := s.signAndDo(context.Background(), http.MethodDelete, key, nil, "")
+	resp, err := s.signAndDo(ctx, http.MethodDelete, key, nil, "")
 	if err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func (s *S3Storage) Delete(ctx context.Context, key string) error {
 }
 
 func (s *S3Storage) Exists(ctx context.Context, key string) (bool, error) {
-	resp, err := s.signAndDo(context.Background(), http.MethodHead, key, nil, "")
+	resp, err := s.signAndDo(ctx, http.MethodHead, key, nil, "")
 	if err != nil {
 		return false, err
 	}
@@ -169,7 +169,7 @@ func (s *S3Storage) Exists(ctx context.Context, key string) (bool, error) {
 }
 
 func (s *S3Storage) Size(ctx context.Context, key string) (int64, error) {
-	resp, err := s.signAndDo(context.Background(), http.MethodHead, key, nil, "")
+	resp, err := s.signAndDo(ctx, http.MethodHead, key, nil, "")
 	if err != nil {
 		return 0, err
 	}
