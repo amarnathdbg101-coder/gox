@@ -1,6 +1,7 @@
 package storagex
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -67,6 +68,10 @@ func (s *LocalStorage) Put(ctx context.Context, key string, reader io.Reader, op
 	return url, nil
 }
 
+func (s *LocalStorage) PutBytes(ctx context.Context, key string, data []byte, opts ...Option) (string, error) {
+	return s.Put(ctx, key, bytes.NewReader(data), opts...)
+}
+
 func (s *LocalStorage) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	fullPath, err := s.safePath(key)
 	if err != nil {
@@ -83,6 +88,15 @@ func (s *LocalStorage) Get(ctx context.Context, key string) (io.ReadCloser, erro
 	return f, nil
 }
 
+func (s *LocalStorage) GetBytes(ctx context.Context, key string) ([]byte, error) {
+	rc, err := s.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
+}
+
 func (s *LocalStorage) Delete(ctx context.Context, key string) error {
 	fullPath, err := s.safePath(key)
 	if err != nil {
@@ -93,6 +107,33 @@ func (s *LocalStorage) Delete(ctx context.Context, key string) error {
 		return fmt.Errorf("storagex: failed to delete file: %w", err)
 	}
 	return nil
+}
+
+func (s *LocalStorage) Exists(ctx context.Context, key string) (bool, error) {
+	fullPath, err := s.safePath(key)
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Stat(fullPath)
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+func (s *LocalStorage) Size(ctx context.Context, key string) (int64, error) {
+	fullPath, err := s.safePath(key)
+	if err != nil {
+		return 0, err
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
 }
 
 func (s *LocalStorage) PresignURL(ctx context.Context, key string, expiry time.Duration) (string, error) {
