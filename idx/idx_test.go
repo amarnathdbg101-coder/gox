@@ -31,6 +31,31 @@ func TestUUIDv7(t *testing.T) {
 	}
 }
 
+func TestUUIDv4AndBillNo(t *testing.T) {
+	u1 := idx.UUIDv4()
+	u2 := idx.UUIDv4()
+
+	if len(u1) != 36 {
+		t.Fatalf("expected UUIDv4 length 36, got %d", len(u1))
+	}
+	if u1[14] != '4' {
+		t.Fatalf("expected version 4 char at index 14, got %c", u1[14])
+	}
+	if u1 == u2 {
+		t.Fatalf("expected unique UUIDv4s, got collision: %s", u1)
+	}
+
+	bill1 := idx.BillNo("INV")
+	bill2 := idx.BillNo("INV")
+
+	if !strings.HasPrefix(bill1, "INV-") {
+		t.Fatalf("expected bill prefix 'INV-', got %s", bill1)
+	}
+	if bill1 == bill2 {
+		t.Fatalf("expected unique sequential bill numbers: %s == %s", bill1, bill2)
+	}
+}
+
 func TestULID(t *testing.T) {
 	u1 := idx.ULID()
 	u2 := idx.ULID()
